@@ -116,7 +116,7 @@ impl App {
                     return;
                 }
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                match self.cfg.view {
+                match self.view() {
                     ViewMode::Details => self.details(ui, acts),
                     ViewMode::List => self.list_view(ui, acts),
                     mode => self.grid(ui, acts, mode),
@@ -614,7 +614,7 @@ impl App {
     fn background_menu(&self, ui: &mut Ui, dir: &std::path::Path, pinned: bool, acts: &mut Vec<Act>) {
         ui.menu_button("View", |ui| {
             for v in ViewMode::ALL {
-                if check_item(ui, self.cfg.view == v, v.label()) {
+                if check_item(ui, self.view() == v, v.label()) {
                     acts.push(Act::SetView(v));
                     ui.close();
                 }

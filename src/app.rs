@@ -363,6 +363,8 @@ impl App {
     /// swaps the new one in when it is complete (used for auto refresh).
     fn load(&mut self, ti: usize, new_place: bool, soft: bool) {
         if new_place {
+            let remembered = self.tabs[ti].loc.dir().and_then(|d| self.cfg.folder_view(d));
+            self.tabs[ti].view_mode = remembered;
             if let Location::Folder(p) = &self.tabs[ti].loc {
                 let p = p.clone();
                 self.cfg.touch_recent(&p);
@@ -529,6 +531,17 @@ impl App {
                     t.selected.resize(t.entries.len(), false);
                     t.restore_selection();
                     t.rebuild_view(cfg);
+                    // Photo and video folders open in large icons, like Explorer.
+                    if cfg.smart_views && t.view_mode.is_none() && t.loc.dir().is_some() {
+                        let files: Vec<&Entry> = t.entries.iter().filter(|e| !e.is_dir && !e.hidden()).collect();
+                        let media = files
+                            .iter()
+                            .filter(|e| matches!(icons::category(e.ext()), icons::Cat::Image | icons::Cat::Video))
+                            .count();
+                        if files.len() >= 4 && media * 10 >= files.len() * 6 {
+                            t.view_mode = Some(ViewMode::LargeIcons);
+                        }
+                    }
                     if t.cursor.is_some() {
                         t.scroll_to_cursor = true;
                     }
@@ -802,10 +815,10 @@ impl App {
             ViewMode::LargeIcons,
             ViewMode::ExtraLargeIcons,
         ];
-        let cur = if self.cfg.view == ViewMode::Tiles { ViewMode::MediumIcons } else { self.cfg.view };
+        let cur = if self.view() == ViewMode::Tiles { ViewMode::MediumIcons } else { self.view() };
         let i = STEPS.iter().position(|&v| v == cur).unwrap_or(0);
         let next = if bigger { (i + 1).min(STEPS.len() - 1) } else { i.saturating_sub(1) };
-        if STEPS[next] != self.cfg.view {
+        if STEPS[next] != self.view() {
             self.set_view(STEPS[next]);
         }
     }
@@ -1483,8 +1496,19 @@ impl App {
         self.addr_text = self.t().loc.text();
     }
 
+    /// The view of the tab being drawn.
+    pub fn view(&self) -> ViewMode {
+        self.t().view_mode.unwrap_or(self.cfg.view)
+    }
+
+    /// Sets the view for this folder (remembered) and as the default for
+    /// folders that have none.
     fn set_view(&mut self, v: ViewMode) {
         self.cfg.view = v;
+        self.tm().view_mode = Some(v);
+        if let Some(dir) = self.t().loc.dir().cloned() {
+            self.cfg.remember_view(&dir, v);
+        }
         self.cfg.save();
         self.tm().scroll_to_cursor = true;
     }
@@ -2168,7 +2192,7 @@ impl App {
                     let view = cmd_btn(ui, glyph::VIEW, "View", false, true);
                     egui::Popup::menu(&view).show(|ui| {
                         for v in ViewMode::ALL {
-                            if check_item(ui, self.cfg.view == v, v.label()) {
+                            if check_item(ui, self.view() == v, v.label()) {
                                 acts.push(Act::SetView(v));
                                 ui.close();
                             }
@@ -2302,7 +2326,7 @@ impl App {
                             (ViewMode::LargeIcons, glyph::LARGE_ICONS, "Large icons (Ctrl+Shift+2)"),
                             (ViewMode::Details, glyph::DETAILS, "Details (Ctrl+Shift+6)"),
                         ] {
-                            let on = self.cfg.view == v;
+                            let on = self.view() == v;
                             let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::click());
                             let ht = hover_t(ui, resp.id, resp.hovered());
                             let p = ui.painter();
@@ -2721,6 +2745,7 @@ impl App {
         let mut show_hidden = self.cfg.show_hidden;
         let mut show_preview = self.cfg.show_preview;
         let mut thumbnails = self.cfg.thumbnails;
+        let mut smart_views = self.cfg.smart_views;
         let mut restore_tabs = self.cfg.restore_tabs;
         modal(&ctx, "lwk_settings", |ui| {
             ui.set_width(440.0);
@@ -2775,6 +2800,7 @@ impl App {
             check_row(ui, &mut show_hidden, "Show hidden files");
             check_row(ui, &mut show_preview, "Show the preview pane");
             check_row(ui, &mut thumbnails, "Show thumbnails for photos, videos and PDFs");
+            check_row(ui, &mut smart_views, "Open photo and video folders in large icons");
 
             ui.add_space(16.0);
             ui.horizontal(|ui| {
@@ -2811,6 +2837,7 @@ impl App {
             || show_preview != self.cfg.show_preview
             || thumbnails != self.cfg.thumbnails
             || restore_tabs != self.cfg.restore_tabs
+            || smart_views != self.cfg.smart_views
         {
             if show_hidden != self.cfg.show_hidden {
                 self.mark_all_dirty();
@@ -2820,6 +2847,7 @@ impl App {
             self.cfg.show_preview = show_preview;
             self.cfg.thumbnails = thumbnails;
             self.cfg.restore_tabs = restore_tabs;
+            self.cfg.smart_views = smart_views;
             self.cfg.save();
             self.update_tray();
         }

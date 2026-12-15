@@ -36,7 +36,7 @@ impl ViewMode {
         }
     }
 
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             ViewMode::Details => "details",
             ViewMode::List => "list",
@@ -48,7 +48,7 @@ impl ViewMode {
         }
     }
 
-    fn from_key(s: &str) -> Option<Self> {
+    pub fn from_key(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.key() == s)
     }
 }
@@ -104,6 +104,10 @@ pub struct Config {
     /// whether it was maximized.
     pub window: Option<[f32; 4]>,
     pub maximized: bool,
+    /// Views chosen for particular folders, newest first.
+    pub folder_views: Vec<(PathBuf, ViewMode)>,
+    /// Open photo and video folders in large icons (unless a view was chosen).
+    pub smart_views: bool,
 }
 
 impl Default for Config {
@@ -123,6 +127,8 @@ impl Default for Config {
             col_widths: [150.0, 130.0, 96.0],
             window: None,
             maximized: false,
+            folder_views: Vec::new(),
+            smart_views: true,
         }
     }
 }
@@ -132,6 +138,17 @@ fn config_path() -> Option<PathBuf> {
 }
 
 impl Config {
+    /// The view remembered for a folder, if any.
+    pub fn folder_view(&self, dir: &std::path::Path) -> Option<ViewMode> {
+        self.folder_views.iter().find(|(p, _)| p == dir).map(|(_, v)| *v)
+    }
+
+    pub fn remember_view(&mut self, dir: &std::path::Path, view: ViewMode) {
+        self.folder_views.retain(|(p, _)| p != dir);
+        self.folder_views.insert(0, (dir.to_path_buf(), view));
+        self.folder_views.truncate(300);
+    }
+
     /// Moves a folder to the front of the recent list.
     pub fn touch_recent(&mut self, dir: &std::path::Path) {
         self.recent.retain(|p| p != dir);
@@ -168,6 +185,14 @@ impl Config {
                     }
                 }
                 "max" => cfg.maximized = v == "1",
+                "smart" => cfg.smart_views = v == "1",
+                "fview" => {
+                    if let Some((key, path)) = v.split_once('|') {
+                        if let Some(view) = ViewMode::from_key(key) {
+                            cfg.folder_views.push((PathBuf::from(path), view));
+                        }
+                    }
+                }
                 "cols" => {
                     let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if let [a, b, c] = w[..] {
@@ -197,6 +222,10 @@ impl Config {
             out.push_str(&format!("win={x:.0},{y:.0},{w:.0},{h:.0}\n"));
         }
         out.push_str(&format!("max={}\n", self.maximized as u8));
+        out.push_str(&format!("smart={}\n", self.smart_views as u8));
+        for (p, v) in &self.folder_views {
+            out.push_str(&format!("fview={}|{}\n", v.key(), p.display()));
+        }
         for p in &self.pinned {
             out.push_str(&format!("pin={}\n", p.display()));
         }

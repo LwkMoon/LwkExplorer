@@ -105,6 +105,9 @@ pub struct Tab {
     pub watcher: Option<Watcher>,
     pub reload_due: Option<Instant>,
     pub rename: Option<Rename>,
+    /// View for this tab's folder (remembered or picked for photo folders);
+    /// None means the default view.
+    pub view_mode: Option<crate::config::ViewMode>,
     /// Stops a running search when the tab goes somewhere else.
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -143,6 +146,7 @@ impl Tab {
             watcher: None,
             reload_due: None,
             rename: None,
+            view_mode: None,
             cancel: None,
         }
     }
