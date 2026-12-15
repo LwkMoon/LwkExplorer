@@ -1,0 +1,37 @@
+//! Code points in Segoe MDL2 Assets / Segoe Fluent Icons.
+
+pub const BACK: &str = "\u{E72B}";
+pub const FORWARD: &str = "\u{E72A}";
+pub const UP: &str = "\u{E74A}";
+pub const REFRESH: &str = "\u{E72C}";
+pub const SEARCH: &str = "\u{E721}";
+pub const CHEVRON: &str = "\u{E76C}";
+pub const PIN: &str = "\u{E718}";
+pub const UNPIN: &str = "\u{E77A}";
+pub const HOME: &str = "\u{E80F}";
+pub const DESKTOP: &str = "\u{E7F4}";
+pub const DOWNLOAD: &str = "\u{E896}";
+pub const DOCUMENT: &str = "\u{E8A5}";
+pub const PICTURE: &str = "\u{EB9F}";
+pub const MUSIC: &str = "\u{E8D6}";
+pub const VIDEO: &str = "\u{E714}";
+pub const PC: &str = "\u{E977}";
+pub const DRIVE: &str = "\u{EDA2}";
+pub const USB: &str = "\u{E88E}";
+pub const NETWORK: &str = "\u{E8CE}";
+pub const DISC: &str = "\u{E958}";
+pub const FOLDER: &str = "\u{E8B7}";
+pub const VIEW: &str = "\u{E890}";
+pub const SORT: &str = "\u{E8CB}";
+pub const HIDDEN: &str = "\u{E7B3}";
+pub const COPY: &str = "\u{E8C8}";
+pub const TERMINAL: &str = "\u{E756}";
+pub const INFO: &str = "\u{E946}";
+pub const OPEN: &str = "\u{E8E5}";
+pub const OPEN_WITH: &str = "\u{E7AC}";
+pub const DETAILS: &str = "\u{E8FD}";
+pub const TILES: &str = "\u{ECA5}";
+pub const CHECK: &str = "\u{E73E}";
+pub const ARROW_UP: &str = "\u{E70E}";
+pub const ARROW_DOWN: &str = "\u{E70D}";
+pub const ERROR: &str = "\u{E783}";
