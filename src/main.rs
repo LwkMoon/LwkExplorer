@@ -6,7 +6,14 @@ mod config;
 mod fsx;
 mod glyph;
 mod icons;
+mod ops;
+mod preview;
+mod tab;
 mod theme;
+mod views;
+mod watch;
+mod widgets;
+mod winshell;
 
 use std::path::PathBuf;
 use std::sync::Arc;

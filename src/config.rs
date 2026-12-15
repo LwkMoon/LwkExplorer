@@ -89,6 +89,7 @@ pub struct Config {
     pub show_hidden: bool,
     pub sort_key: SortKey,
     pub sort_desc: bool,
+    pub show_preview: bool,
 }
 
 impl Default for Config {
@@ -99,6 +100,7 @@ impl Default for Config {
             show_hidden: false,
             sort_key: SortKey::Name,
             sort_desc: false,
+            show_preview: false,
         }
     }
 }
@@ -124,6 +126,7 @@ impl Config {
                     cfg.sort_key = SortKey::ALL.into_iter().find(|s| s.key() == v).unwrap_or(cfg.sort_key)
                 }
                 "desc" => cfg.sort_desc = v == "1",
+                "preview" => cfg.show_preview = v == "1",
                 _ => {}
             }
         }
@@ -137,6 +140,7 @@ impl Config {
         out.push_str(&format!("hidden={}\n", self.show_hidden as u8));
         out.push_str(&format!("sort={}\n", self.sort_key.key()));
         out.push_str(&format!("desc={}\n", self.sort_desc as u8));
+        out.push_str(&format!("preview={}\n", self.show_preview as u8));
         for p in &self.pinned {
             out.push_str(&format!("pin={}\n", p.display()));
         }
