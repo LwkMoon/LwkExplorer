@@ -467,6 +467,17 @@ impl App {
             acts.push(Act::BulkRename);
             ui.close();
         }
+        if menu_item(ui, glyph::ZIP, "Compress to ZIP", "") {
+            acts.push(Act::Compress(t.paths_for(idx)));
+            ui.close();
+        }
+        if !e.is_dir
+            && matches!(e.ext(), "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "cab")
+            && menu_item(ui, glyph::EXTRACT, "Extract here", "")
+        {
+            acts.push(Act::Extract(path.clone()));
+            ui.close();
+        }
         if !multi && menu_item(ui, glyph::RENAME, "Rename", "F2") {
             acts.push(Act::StartRename(idx));
             ui.close();

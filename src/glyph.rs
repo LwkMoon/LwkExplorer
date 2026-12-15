@@ -60,3 +60,5 @@ pub const SHIELD: &str = "\u{EA18}";
 pub const SIZE: &str = "\u{E8EF}";
 pub const COPY_PATH: &str = "\u{E71B}";
 pub const SETTINGS: &str = "\u{E713}";
+pub const ZIP: &str = "\u{E7B8}";
+pub const EXTRACT: &str = "\u{E8B7}";

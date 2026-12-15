@@ -82,6 +82,8 @@ pub enum Act {
     BulkRename,
     FocusFilter,
     Palette,
+    Compress(Vec<PathBuf>),
+    Extract(PathBuf),
 }
 
 pub enum Undo {
@@ -541,11 +543,14 @@ impl App {
             let p = j.progress.lock().unwrap();
             if p.phase() == Phase::Done {
                 j.undo_taken = true;
+                if matches!(j.kind, Kind::Compress | Kind::Extract) && p.errors.is_empty() {
+                    self.undo.push(Undo::Created(j.dest.clone()));
+                }
                 if !p.results.is_empty() {
                     match j.kind {
                         Kind::Copy => self.undo.push(Undo::Copied(p.results.iter().map(|(_, d)| d.clone()).collect())),
                         Kind::Move => self.undo.push(Undo::Moved(p.results.clone())),
-                        Kind::Delete => {}
+                        Kind::Delete | Kind::Compress | Kind::Extract => {}
                     }
                 }
             }
@@ -1021,6 +1026,27 @@ impl App {
         });
     }
 
+    fn compress(&mut self, paths: Vec<PathBuf>) {
+        let Some(dir) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
+        let base = if paths.len() == 1 {
+            let name = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let is_dir = paths[0].is_dir();
+            winshell::split_ext(&name, is_dir).0.to_owned()
+        } else {
+            dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Archive".to_owned())
+        };
+        let zip = dir.join(winshell::unique_name(&dir, &base, ".zip"));
+        self.engine.submit(Kind::Compress, paths, zip);
+    }
+
+    fn extract(&mut self, archive: PathBuf) {
+        let Some(dir) = archive.parent().map(Path::to_path_buf) else { return };
+        let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = name.split('.').next().unwrap_or(&name).to_owned();
+        let dest = dir.join(winshell::unique_name(&dir, &stem, ""));
+        self.engine.submit(Kind::Extract, vec![archive], dest);
+    }
+
     fn calc_size(&mut self, path: PathBuf) {
         if matches!(self.sizes.get(&path), Some(SizeState::Working)) {
             return;
@@ -1482,6 +1508,8 @@ impl App {
                 Act::OpenSettings => self.open_settings(),
                 Act::ShellMenu(paths) => crate::shell::show_menu(crate::shell::MenuRequest::Items(paths), mods.shift),
                 Act::BulkRename => self.open_bulk_rename(),
+                Act::Compress(paths) => self.compress(paths),
+                Act::Extract(archive) => self.extract(archive),
                 Act::FocusFilter => self.focus_filter = true,
                 Act::Palette => self.palette = Some(crate::palette::Palette::new()),
                 Act::OpenLocation(p) => {
@@ -2863,6 +2891,29 @@ impl App {
         painter.galley(pos2(r.left() + 30.0, r.center().y - galley.size().y / 2.0), galley, TEXT);
     }
 
+    /// Dragging items past the edge of the window hands them to Windows, so
+    /// they can be dropped on the desktop, in Explorer, a chat or an email.
+    fn drag_out_of_window(&mut self, ui: &Ui) {
+        if self.drag.is_none() {
+            return;
+        }
+        let inside = ui.ctx().content_rect().shrink(2.0);
+        let outside = ui.input(|i| {
+            i.pointer.primary_down() && i.pointer.hover_pos().is_none_or(|p| !inside.contains(p))
+        });
+        if !outside {
+            return;
+        }
+        let Some(drag) = self.drag.take() else { return };
+        let n = drag.paths.len();
+        let s = if n == 1 { "" } else { "s" };
+        match crate::shell::drag_out(&drag.paths) {
+            crate::shell::DragOut::Copied => self.flash(format!("Copied {n} item{s}")),
+            crate::shell::DragOut::Moved => self.flash(format!("Moved {n} item{s}")),
+            crate::shell::DragOut::Cancelled => {}
+        }
+    }
+
     /// Files dragged in from other apps: copy them into the open folder.
     fn external_drop(&mut self, ui: &Ui) {
         let (hovering, dropped): (bool, Vec<PathBuf>) = ui.input(|i| {
@@ -2958,6 +3009,7 @@ impl eframe::App for App {
         self.bulk_dialog(ui);
         self.palette_dialog(ui, &mut acts);
         self.drag_badge(ui);
+        self.drag_out_of_window(ui);
         self.external_drop(ui);
         // Mouse released somewhere that is not a drop target: drop nothing.
         let released = ui.input(|i| i.pointer.primary_released() || !i.pointer.primary_down());
@@ -3033,7 +3085,7 @@ fn job_card(ui: &mut Ui, j: &ops::Job, acts: &mut Vec<Act>) {
                     if icon_btn(ui, glyph::CLOSE, "Cancel", true).clicked() {
                         acts.push(Act::JobCancel(j.id));
                     }
-                    if j.kind != Kind::Delete {
+                    if matches!(j.kind, Kind::Copy | Kind::Move) {
                         let (g, tip) = if paused { (glyph::PLAY, "Resume") } else { (glyph::PAUSE, "Pause") };
                         if icon_btn(ui, g, tip, true).clicked() {
                             acts.push(Act::JobPause(j.id, !paused));
@@ -3057,6 +3109,7 @@ fn job_card(ui: &mut Ui, j: &ops::Job, acts: &mut Vec<Act>) {
             format!("Paused at {} of {}", fsx::format_size(p.done_bytes), fsx::format_size(p.total_bytes))
         }
         Phase::Running if j.kind == Kind::Delete => format!("{} of {} items", p.done_files, p.total_files),
+        Phase::Running if matches!(j.kind, Kind::Compress | Kind::Extract) => "Working, big archives take a while".to_owned(),
         Phase::Running => {
             let mut s = format!("{} of {}", fsx::format_size(p.done_bytes), fsx::format_size(p.total_bytes));
             if p.speed > 0.0 {
