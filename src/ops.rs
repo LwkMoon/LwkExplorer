@@ -23,6 +23,10 @@ pub enum Kind {
     Copy,
     Move,
     Delete,
+    /// Pack the sources into the zip file at dest.
+    Compress,
+    /// Unpack the single source archive into the folder dest.
+    Extract,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -113,6 +117,8 @@ impl Job {
             Kind::Copy => format!("Copying {what} to {to}"),
             Kind::Move => format!("Moving {what} to {to}"),
             Kind::Delete => format!("Deleting {what}"),
+            Kind::Compress => format!("Compressing {what} to {to}"),
+            Kind::Extract => format!("Extracting {what} to {to}"),
         }
     }
 }
@@ -220,6 +226,9 @@ fn run(w: Work, ctx: &egui::Context) {
 
     if w.kind == Kind::Delete {
         return run_delete(&w, ctx);
+    }
+    if matches!(w.kind, Kind::Compress | Kind::Extract) {
+        return run_archive(&w, ctx);
     }
 
     let mut steps = Vec::new();
@@ -445,6 +454,70 @@ fn scan(
     p.current = src.display().to_string();
 }
 
+/// Zip and unzip with the tar.exe that ships with Windows 10 and 11 (it reads
+/// zip, 7z, rar, tar and gz, and writes zip). No extra download needed.
+fn run_archive(w: &Work, ctx: &egui::Context) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    {
+        let mut p = w.progress.lock().unwrap();
+        p.phase = Some(Phase::Running);
+        p.total_files = 1;
+        p.current = w.sources.first().and_then(|s| s.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    }
+    ctx.request_repaint();
+    let tar = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join(r"System32\tar.exe");
+    let mut cmd = std::process::Command::new(&tar);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match w.kind {
+        Kind::Compress => {
+            let dir = w.sources.first().and_then(|s| s.parent()).map(Path::to_path_buf).unwrap_or_default();
+            cmd.arg("-a").arg("-c").arg("-f").arg(&w.dest).arg("-C").arg(&dir);
+            for s in &w.sources {
+                if let Some(n) = s.file_name() {
+                    cmd.arg(n);
+                }
+            }
+        }
+        _ => {
+            if let Err(e) = std::fs::create_dir_all(&w.dest) {
+                push_err(w, format!("{}: {e}", w.dest.display()));
+            }
+            cmd.arg("-x").arg("-f").arg(&w.sources[0]).arg("-C").arg(&w.dest);
+        }
+    }
+    let result = match cmd.spawn() {
+        Ok(mut child) => loop {
+            if w.cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                if w.kind == Kind::Compress {
+                    let _ = std::fs::remove_file(&w.dest);
+                }
+                break Ok(());
+            }
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break Ok(()),
+                Ok(Some(status)) => break Err(format!("tar.exe stopped with {status}")),
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) => break Err(e.to_string()),
+            }
+        },
+        Err(e) => Err(format!("Could not start {}: {e}", tar.display())),
+    };
+    if let Err(e) = result {
+        push_err(w, e);
+    }
+    let mut p = w.progress.lock().unwrap();
+    p.done_files = 1;
+    p.phase = Some(if w.cancel.load(Ordering::Relaxed) { Phase::Cancelled } else { Phase::Done });
+    p.finished = Some(Instant::now());
+    p.current.clear();
+    drop(p);
+    ctx.request_repaint();
+    ctx.request_repaint_after(Duration::from_millis(4100));
+}
+
 fn run_delete(w: &Work, ctx: &egui::Context) {
     {
         let mut p = w.progress.lock().unwrap();
@@ -558,4 +631,90 @@ fn copy_file(src: &Path, dst: &Path, size: u64, base: u64, w: &Work, ctx: &egui:
         CopyFileExW(s.as_ptr(), d.as_ptr(), Some(on_progress), &cctx as *const CopyCtx as *const c_void, std::ptr::null_mut(), flags)
     };
     if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lwk-ops-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn wait(engine: &Engine, id: u64) -> Phase {
+        let job = engine.jobs.iter().find(|j| j.id == id).unwrap();
+        for _ in 0..600 {
+            let phase = job.progress.lock().unwrap().phase();
+            if matches!(phase, Phase::Done | Phase::Cancelled) {
+                return phase;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("job did not finish");
+    }
+
+    #[test]
+    fn copies_folders_and_moves_files() {
+        let root = temp("copy");
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("inner")).unwrap();
+        std::fs::write(src.join("a.txt"), "hello").unwrap();
+        std::fs::write(src.join("inner").join("b.txt"), "world").unwrap();
+        let dest = root.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let mut engine = Engine::new(egui::Context::default());
+        let id = engine.submit(Kind::Copy, vec![src.clone()], dest.clone());
+        assert_eq!(wait(&engine, id), Phase::Done);
+        assert_eq!(std::fs::read_to_string(dest.join("src").join("inner").join("b.txt")).unwrap(), "world");
+        assert!(src.join("a.txt").exists(), "copy must keep the original");
+
+        // Copying into the same folder makes "name - Copy".
+        let id = engine.submit(Kind::Copy, vec![src.join("a.txt")], src.clone());
+        assert_eq!(wait(&engine, id), Phase::Done);
+        assert!(src.join("a - Copy.txt").exists());
+
+        let id = engine.submit(Kind::Move, vec![src.join("a.txt")], dest.clone());
+        assert_eq!(wait(&engine, id), Phase::Done);
+        assert!(dest.join("a.txt").exists());
+        assert!(!src.join("a.txt").exists(), "move must remove the original");
+
+        // A folder can't go inside itself.
+        let id = engine.submit(Kind::Copy, vec![src.clone()], src.join("inner"));
+        assert_eq!(wait(&engine, id), Phase::Done);
+        assert!(!engine.jobs.last().unwrap().progress.lock().unwrap().errors.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zips_and_unzips_with_windows_tar() {
+        let root = temp("zip");
+        std::fs::write(root.join("one.txt"), "1").unwrap();
+        std::fs::write(root.join("two.txt"), "2").unwrap();
+        let mut engine = Engine::new(egui::Context::default());
+        let zip = root.join("pack.zip");
+        let id = engine.submit(Kind::Compress, vec![root.join("one.txt"), root.join("two.txt")], zip.clone());
+        assert_eq!(wait(&engine, id), Phase::Done);
+        assert!(zip.metadata().unwrap().len() > 0);
+        let out = root.join("pack");
+        let id = engine.submit(Kind::Extract, vec![zip], out.clone());
+        assert_eq!(wait(&engine, id), Phase::Done);
+        assert_eq!(std::fs::read_to_string(out.join("two.txt")).unwrap(), "2");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn permanent_delete_removes_everything() {
+        let root = temp("del");
+        std::fs::create_dir_all(root.join("x").join("y")).unwrap();
+        std::fs::write(root.join("x").join("y").join("z.txt"), "z").unwrap();
+        let mut engine = Engine::new(egui::Context::default());
+        let id = engine.submit(Kind::Delete, vec![root.join("x")], PathBuf::new());
+        assert_eq!(wait(&engine, id), Phase::Done);
+        assert!(!root.join("x").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
