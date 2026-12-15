@@ -30,6 +30,33 @@ If it feels fast here, it feels fast everywhere.
 | Folder with 10,000 files | lists without freezing the UI |
 | UI thread | never touches the disk |
 
+## Current measurements (v0.1, release build, target machine)
+
+Measured with `LWK_BENCH=<file>` (see `src/bench.rs`), times from process
+creation. The machine had other apps running, so numbers vary between runs.
+
+| Metric | Result | Target |
+| --- | --- | --- |
+| Idle RAM, 4,933 item folder | 48 MB working set, 38 MB private | under 50 MB |
+| Idle CPU | 0 ms over 5 s | 0% |
+| List System32 (4,933 items) | about 100 ms, UI never blocked | no freeze |
+| First frame on screen | 280 to 600 ms (median about 350) | under 200 ms |
+| Windows Explorer, same machine | 84 MB working set | |
+
+Where startup time goes: about 25 ms for Windows to load the exe, about
+75 to 150 ms to create the window and OpenGL context, under 15 ms for our
+own code and the first frame, then 115 to 185 ms for the Intel driver to draw
+the first frame. Almost all of it is GPU driver work, not LwkExplorer.
+
+Plan to hit 200 ms:
+
+1. **Stay resident** (Milestone 4). Keep one hidden LwkExplorer process
+   running so Win+E only opens a new window in it. Windows Explorer does the
+   same thing; that is why it looks instant.
+2. **Try a software renderer** (egui painted on the CPU with softbuffer).
+   That skips the OpenGL context and the driver's first-draw cost entirely
+   and may also cut RAM.
+
 ## Design rules
 
 1. **The UI thread never waits on the disk.** Every directory read, size
