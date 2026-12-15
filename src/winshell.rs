@@ -326,6 +326,49 @@ pub fn same_volume(a: &Path, b: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_checked_like_windows_does() {
+        assert!(validate_name("report.pdf").is_ok());
+        assert!(validate_name("  ").is_err());
+        assert!(validate_name("a:b").is_err());
+        assert!(validate_name("what?").is_err());
+        assert!(validate_name("dots.").is_err());
+        assert!(validate_name("CON").is_err());
+        assert!(validate_name("con.txt").is_err());
+        assert!(validate_name("Console.txt").is_ok());
+    }
+
+    #[test]
+    fn extensions_split_correctly() {
+        assert_eq!(split_ext("a.tar.gz", false), ("a.tar", ".gz"));
+        assert_eq!(split_ext(".gitignore", false), (".gitignore", ""));
+        assert_eq!(split_ext("folder.v2", true), ("folder.v2", ""));
+        assert_eq!(split_ext("noext", false), ("noext", ""));
+    }
+
+    #[test]
+    fn copies_get_explorer_style_names() {
+        let dir = std::env::temp_dir().join(format!("lwk-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        assert_eq!(copy_name(&dir, "a.txt", false), "a - Copy.txt");
+        std::fs::write(dir.join("a - Copy.txt"), "x").unwrap();
+        assert_eq!(copy_name(&dir, "a.txt", false), "a - Copy (2).txt");
+        assert_eq!(unique_name(&dir, "New folder", ""), "New folder");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn same_drive_detection() {
+        assert!(same_volume(Path::new(r"C:\a\b"), Path::new(r"c:\x")));
+        assert!(!same_volume(Path::new(r"C:\a"), Path::new(r"D:\a")));
+    }
+}
+
 /// Opens Windows Explorer with the item selected, for anything we don't do yet.
 pub fn show_in_explorer(path: &Path) {
     let mut arg = std::ffi::OsString::from("/select,\"");

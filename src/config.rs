@@ -92,6 +92,12 @@ pub struct Config {
     pub show_preview: bool,
     /// Stay in the tray after the window closes, so it reopens instantly.
     pub keep_running: bool,
+    pub thumbnails: bool,
+    /// Folders visited lately, newest first.
+    pub recent: Vec<PathBuf>,
+    /// Reopen the tabs from last time when starting without a folder.
+    pub restore_tabs: bool,
+    pub last_tabs: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -104,6 +110,10 @@ impl Default for Config {
             sort_desc: false,
             show_preview: false,
             keep_running: true,
+            thumbnails: true,
+            recent: Vec::new(),
+            restore_tabs: false,
+            last_tabs: Vec::new(),
         }
     }
 }
@@ -113,6 +123,13 @@ fn config_path() -> Option<PathBuf> {
 }
 
 impl Config {
+    /// Moves a folder to the front of the recent list.
+    pub fn touch_recent(&mut self, dir: &std::path::Path) {
+        self.recent.retain(|p| p != dir);
+        self.recent.insert(0, dir.to_path_buf());
+        self.recent.truncate(12);
+    }
+
     pub fn load() -> Self {
         let mut cfg = Config::default();
         let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
@@ -131,6 +148,10 @@ impl Config {
                 "desc" => cfg.sort_desc = v == "1",
                 "preview" => cfg.show_preview = v == "1",
                 "resident" => cfg.keep_running = v == "1",
+                "thumbs" => cfg.thumbnails = v == "1",
+                "recent" => cfg.recent.push(PathBuf::from(v)),
+                "restore" => cfg.restore_tabs = v == "1",
+                "tab" => cfg.last_tabs.push(PathBuf::from(v)),
                 _ => {}
             }
         }
@@ -146,8 +167,16 @@ impl Config {
         out.push_str(&format!("desc={}\n", self.sort_desc as u8));
         out.push_str(&format!("preview={}\n", self.show_preview as u8));
         out.push_str(&format!("resident={}\n", self.keep_running as u8));
+        out.push_str(&format!("thumbs={}\n", self.thumbnails as u8));
+        out.push_str(&format!("restore={}\n", self.restore_tabs as u8));
         for p in &self.pinned {
             out.push_str(&format!("pin={}\n", p.display()));
+        }
+        for p in &self.recent {
+            out.push_str(&format!("recent={}\n", p.display()));
+        }
+        for p in &self.last_tabs {
+            out.push_str(&format!("tab={}\n", p.display()));
         }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
