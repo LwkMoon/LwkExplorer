@@ -267,6 +267,77 @@ unsafe fn run_menu(hwnd: HWND, req: MenuRequest, extended: bool) -> windows::cor
 }
 
 // ---------------------------------------------------------------------------
+// Dragging files out to other apps
+
+#[windows::core::implement(windows::Win32::System::Ole::IDropSource)]
+struct DropSource;
+
+impl windows::Win32::System::Ole::IDropSource_Impl for DropSource_Impl {
+    fn QueryContinueDrag(
+        &self,
+        escape: windows::core::BOOL,
+        keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS,
+    ) -> windows::core::HRESULT {
+        use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, S_OK};
+        use windows::Win32::System::SystemServices::MK_LBUTTON;
+        if escape.as_bool() {
+            DRAGDROP_S_CANCEL
+        } else if keys.0 & MK_LBUTTON.0 == 0 {
+            DRAGDROP_S_DROP
+        } else {
+            S_OK
+        }
+    }
+
+    fn GiveFeedback(&self, _effect: windows::Win32::System::Ole::DROPEFFECT) -> windows::core::HRESULT {
+        windows::Win32::Foundation::DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+pub enum DragOut {
+    Copied,
+    Moved,
+    Cancelled,
+}
+
+/// Hands the files to Windows drag and drop, so they can be dropped on the
+/// desktop, Explorer, a chat window, an email... Blocks until the drop ends.
+/// Call on the UI thread.
+pub fn drag_out(paths: &[PathBuf]) -> DragOut {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{DROPEFFECT, DoDragDrop, IDropSource};
+    use windows::Win32::UI::Shell::SHCreateDataObject;
+    let Some(parent) = paths.first().and_then(|p| p.parent()) else { return DragOut::Cancelled };
+    // SAFETY: COM on the UI thread (OLE is initialized by the window); pidls
+    // live until the drag has ended.
+    unsafe {
+        let mut pidls = Pidls(Vec::new());
+        let Ok(folder) = parse(parent) else { return DragOut::Cancelled };
+        pidls.0.push(folder);
+        for p in paths {
+            match parse(p) {
+                Ok(id) => pidls.0.push(id),
+                Err(_) => return DragOut::Cancelled,
+            }
+        }
+        let children: Vec<*const ITEMIDLIST> = pidls.0[1..].iter().map(|&p| ILFindLastID(p) as *const ITEMIDLIST).collect();
+        let Ok(data) = SHCreateDataObject::<_, IDataObject>(Some(folder as *const _), Some(&children), None) else {
+            return DragOut::Cancelled;
+        };
+        let source: IDropSource = DropSource.into();
+        let mut effect = DROPEFFECT(0);
+        let hr = DoDragDrop(&data, &source, DROPEFFECT(1 | 2 | 4), &mut effect);
+        if hr != windows::Win32::Foundation::DRAGDROP_S_DROP {
+            DragOut::Cancelled
+        } else if effect.0 & 2 != 0 {
+            DragOut::Moved
+        } else {
+            DragOut::Copied
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Thumbnails
 
 pub struct Thumb {
