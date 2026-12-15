@@ -83,7 +83,17 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    let (pos, mut size) = initial_placement();
+    let (mut pos, mut size) = initial_placement();
+    // Reopen where it was last time, if that is still on screen.
+    let saved = config::Config::load();
+    if let Some([x, y, w, h]) = saved.window {
+        let work = initial_work_area();
+        let visible = x + 80.0 < work.max.x && y + 20.0 < work.max.y && x + w > work.min.x + 80.0 && y >= work.min.y - 10.0;
+        if visible && w >= 520.0 && h >= 320.0 {
+            pos = egui::pos2(x, y);
+            size = egui::vec2(w, h);
+        }
+    }
     // Development aid for snapshots: LWK_SIZE=1200x1000.
     if let Some((w, h)) = std::env::var("LWK_SIZE").ok().and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().ok(), b.parse().ok()))) {
         if let (Some(w), Some(h)) = (w, h) {
@@ -98,6 +108,7 @@ fn main() -> eframe::Result {
             .with_inner_size(size)
             .with_min_inner_size([520.0, 320.0])
             .with_visible(!background)
+            .with_maximized(saved.maximized)
             .with_icon(Arc::new(theme::app_icon())),
         multisampling: 0,
         depth_buffer: 0,
@@ -117,6 +128,18 @@ fn main() -> eframe::Result {
 /// taskbar), using up to 85% of it. The process is not DPI aware yet at this
 /// point, so Windows reports the work area in logical points, which is what
 /// the viewport builder expects.
+/// The desktop work area (screen minus taskbar) in logical points.
+fn initial_work_area() -> egui::Rect {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+    let mut r = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+    // SAFETY: SPI_GETWORKAREA writes one RECT into the pointer we pass.
+    unsafe {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut r as *mut RECT).cast(), 0);
+    }
+    egui::Rect::from_min_max(egui::pos2(r.left as f32, r.top as f32), egui::pos2(r.right as f32, r.bottom as f32))
+}
+
 fn initial_placement() -> (egui::Pos2, egui::Vec2) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};

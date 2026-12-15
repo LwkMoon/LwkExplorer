@@ -696,6 +696,17 @@ impl App {
 
     /// Remembers the open folders for "reopen last folders".
     fn save_session(&mut self) {
+        // Window placement, for next time (not while maximized or hidden).
+        let (outer, inner, maxed, mini) = self.ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false), v.minimized.unwrap_or(false))
+        });
+        if !self.hidden && !mini {
+            self.cfg.maximized = maxed;
+            if let (false, Some(o), Some(i)) = (maxed, outer, inner) {
+                self.cfg.window = Some([o.min.x, o.min.y, i.width(), i.height()]);
+            }
+        }
         self.cfg.last_tabs = self.tabs.iter().filter_map(|t| t.loc.dir().cloned()).collect();
         self.cfg_dirty_at = None;
         self.cfg.save();

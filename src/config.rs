@@ -100,6 +100,10 @@ pub struct Config {
     pub last_tabs: Vec<PathBuf>,
     /// Details view column widths: date, type, size (name takes the rest).
     pub col_widths: [f32; 3],
+    /// Last normal window position and size (x, y, width, height), and
+    /// whether it was maximized.
+    pub window: Option<[f32; 4]>,
+    pub maximized: bool,
 }
 
 impl Default for Config {
@@ -117,6 +121,8 @@ impl Default for Config {
             restore_tabs: false,
             last_tabs: Vec::new(),
             col_widths: [150.0, 130.0, 96.0],
+            window: None,
+            maximized: false,
         }
     }
 }
@@ -155,6 +161,13 @@ impl Config {
                 "recent" => cfg.recent.push(PathBuf::from(v)),
                 "restore" => cfg.restore_tabs = v == "1",
                 "tab" => cfg.last_tabs.push(PathBuf::from(v)),
+                "win" => {
+                    let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if let [x, y, a, b] = w[..] {
+                        cfg.window = Some([x, y, a, b]);
+                    }
+                }
+                "max" => cfg.maximized = v == "1",
                 "cols" => {
                     let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if let [a, b, c] = w[..] {
@@ -180,6 +193,10 @@ impl Config {
         out.push_str(&format!("restore={}\n", self.restore_tabs as u8));
         let [a, b, c] = self.col_widths;
         out.push_str(&format!("cols={a:.0},{b:.0},{c:.0}\n"));
+        if let Some([x, y, w, h]) = self.window {
+            out.push_str(&format!("win={x:.0},{y:.0},{w:.0},{h:.0}\n"));
+        }
+        out.push_str(&format!("max={}\n", self.maximized as u8));
         for p in &self.pinned {
             out.push_str(&format!("pin={}\n", p.display()));
         }
