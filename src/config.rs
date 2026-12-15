@@ -90,6 +90,8 @@ pub struct Config {
     pub sort_key: SortKey,
     pub sort_desc: bool,
     pub show_preview: bool,
+    /// Stay in the tray after the window closes, so it reopens instantly.
+    pub keep_running: bool,
 }
 
 impl Default for Config {
@@ -101,6 +103,7 @@ impl Default for Config {
             sort_key: SortKey::Name,
             sort_desc: false,
             show_preview: false,
+            keep_running: true,
         }
     }
 }
@@ -127,6 +130,7 @@ impl Config {
                 }
                 "desc" => cfg.sort_desc = v == "1",
                 "preview" => cfg.show_preview = v == "1",
+                "resident" => cfg.keep_running = v == "1",
                 _ => {}
             }
         }
@@ -141,6 +145,7 @@ impl Config {
         out.push_str(&format!("sort={}\n", self.sort_key.key()));
         out.push_str(&format!("desc={}\n", self.sort_desc as u8));
         out.push_str(&format!("preview={}\n", self.show_preview as u8));
+        out.push_str(&format!("resident={}\n", self.keep_running as u8));
         for p in &self.pinned {
             out.push_str(&format!("pin={}\n", p.display()));
         }

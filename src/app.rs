@@ -18,6 +18,7 @@ use crate::tab::{Location, Rename, Tab};
 use crate::theme::{self, *};
 use crate::widgets::*;
 use crate::winshell;
+use crate::{instance, system, tray};
 
 pub const FILTER_ID: &str = "lwk_filter";
 pub const ADDR_ID: &str = "lwk_addr";
@@ -71,6 +72,7 @@ pub enum Act {
     Answer(u64, Choice, bool),
     ConfirmDelete,
     CancelConfirm,
+    OpenSettings,
 }
 
 pub enum Undo {
@@ -144,10 +146,29 @@ pub struct App {
 
     bench: bool,
     frames: u32,
+
+    /// Requests from later launches (Win+E, folder opens).
+    ipc_rx: Option<Receiver<instance::Msg>>,
+    tray_tx: Sender<tray::Msg>,
+    tray_rx: Receiver<tray::Msg>,
+    tray_on: bool,
+    /// This is the main instance (it can stay in the background).
+    serve: bool,
+    pub hidden: bool,
+    quitting: bool,
+    pub quit_confirm: bool,
+    pub settings: Option<SettingsView>,
+}
+
+/// What the settings screen shows, read once when it opens.
+pub struct SettingsView {
+    pub is_default: bool,
+    pub startup: bool,
+    pub message: Option<(String, bool)>,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, launch: crate::Launch) -> Self {
         theme::apply(&cc.egui_ctx);
         crate::bench::mark("theme and fonts");
         let ctx = cc.egui_ctx.clone();
@@ -158,7 +179,13 @@ impl App {
         let (size_tx, size_rx) = channel();
         fsx::spawn_sys(sys_tx.clone(), ctx.clone(), true);
         winshell::install_paste_hook();
-        let loc = start.map(Location::Folder).unwrap_or(Location::ThisPc);
+        let (loc, select) = location_for(&launch.target);
+        let (tray_tx, tray_rx) = channel();
+        let ipc_rx = launch.serve.then(|| {
+            let (itx, irx) = channel();
+            instance::serve(itx, ctx.clone());
+            irx
+        });
         let mut app = Self {
             cfg: Config::load(),
             engine: Engine::new(ctx.clone()),
@@ -198,8 +225,22 @@ impl App {
             status_msg: None,
             bench: crate::bench::enabled(),
             frames: 0,
+            ipc_rx,
+            tray_tx,
+            tray_rx,
+            tray_on: false,
+            serve: launch.serve,
+            hidden: launch.background,
+            quitting: false,
+            quit_confirm: false,
+            settings: None,
         };
+        if let Some(name) = select {
+            app.tabs[0].reselect.insert(name.clone());
+            app.tabs[0].recursor = Some(name);
+        }
         app.load(0, true, false);
+        app.update_tray();
         crate::bench::mark("app state ready");
         app
     }
@@ -435,6 +476,111 @@ impl App {
             self.cut_set.clear();
         }
         self.preview.pump(&self.ctx);
+    }
+
+    // -----------------------------------------------------------------------
+    // Background mode, tray and requests from other launches
+
+    /// Closing the window keeps the process alive (in the tray) so the next
+    /// Win+E opens instantly.
+    fn resident(&self) -> bool {
+        self.serve && self.cfg.keep_running
+    }
+
+    fn update_tray(&mut self) {
+        if self.resident() && !self.tray_on {
+            tray::start(self.tray_tx.clone(), self.ctx.clone());
+            self.tray_on = true;
+        } else if !self.resident() && self.tray_on {
+            tray::stop();
+            self.tray_on = false;
+        }
+    }
+
+    /// Another launch asked to open something (Win+E, a folder double-click).
+    fn open_request(&mut self, target: &str) {
+        if let system::Target::Explorer(s) = system::parse_target(target) {
+            system::open_in_windows_explorer(&s);
+            return;
+        }
+        let (loc, select) = location_for(target);
+        if self.hidden {
+            // The window was "closed": start fresh, like a new Explorer window.
+            let uid = self.next_uid;
+            self.next_uid += 1;
+            self.tabs = vec![Tab::new(uid, loc)];
+            self.active = 0;
+        } else {
+            let uid = self.next_uid;
+            self.next_uid += 1;
+            let at = self.active + 1;
+            self.tabs.insert(at, Tab::new(uid, loc));
+            self.active = at;
+        }
+        if let Some(name) = select {
+            let t = self.tm();
+            t.reselect.insert(name.clone());
+            t.recursor = Some(name);
+        }
+        self.load(self.active, true, false);
+        self.show_window();
+    }
+
+    fn show_window(&mut self) {
+        self.hidden = false;
+        self.ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        self.ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.ctx.request_repaint();
+    }
+
+    /// "Closes" the window but keeps running in the tray.
+    fn hide_to_background(&mut self) {
+        self.ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        self.hidden = true;
+        // Drop the open folders and give memory back to Windows while hidden.
+        let uid = self.next_uid;
+        self.next_uid += 1;
+        self.tabs = vec![Tab::new(uid, Location::ThisPc)];
+        self.active = 0;
+        self.preview.clear();
+        self.drag = None;
+        self.band = None;
+        self.addr_editing = false;
+        trim_memory();
+    }
+
+    fn quit(&mut self) {
+        self.quitting = true;
+        for j in &self.engine.jobs {
+            j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if self.tray_on {
+            tray::stop();
+            self.tray_on = false;
+        }
+        self.ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        self.ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    /// The window's close button (or closing the last tab).
+    fn handle_close_request(&mut self, ui: &Ui) {
+        if !ui.input(|i| i.viewport().close_requested()) || self.quitting {
+            return;
+        }
+        if self.resident() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide_to_background();
+        } else if self.engine.busy() {
+            // Quitting now would stop a copy halfway.
+            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            self.quit_confirm = true;
+        }
+    }
+
+    pub fn open_settings(&mut self) {
+        self.settings =
+            Some(SettingsView { is_default: system::is_default(), startup: system::starts_with_windows(), message: None });
     }
 
     pub fn flash(&mut self, msg: String) {
@@ -719,7 +865,7 @@ impl App {
         let renaming = self.t().rename.is_some();
         let typing = focused == Some(filter_id) || focused == Some(addr_id) || focused == Some(rename_id) || renaming;
         let in_filter = focused == Some(filter_id);
-        let modal = self.confirm.is_some() || self.engine.jobs.iter().any(|j| j.progress.lock().unwrap().ask.is_some());
+        let modal = self.confirm.is_some() || self.settings.is_some() || self.quit_confirm || self.engine.jobs.iter().any(|j| j.progress.lock().unwrap().ask.is_some());
 
         // Ctrl+V with files on the clipboard never reaches egui (it only
         // forwards text); a thread keyboard hook catches it instead.
@@ -1095,6 +1241,7 @@ impl App {
                     }
                 }
                 Act::CancelConfirm => self.confirm = None,
+                Act::OpenSettings => self.open_settings(),
             }
         }
         let cfg = &self.cfg;
@@ -1490,6 +1637,10 @@ impl App {
                     });
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
+                        if cmd_btn(ui, glyph::SETTINGS, "", false, true).on_hover_text("Settings").clicked() {
+                            acts.push(Act::OpenSettings);
+                        }
+                        vsep(ui);
                         if cmd_btn(ui, glyph::PREVIEW, "", self.cfg.show_preview, true).on_hover_text("Preview pane (Alt+P)").clicked() {
                             acts.push(Act::TogglePreview);
                         }
@@ -1805,6 +1956,149 @@ impl App {
         });
     }
 
+    fn quit_dialog(&mut self, ui: &mut Ui) {
+        if !self.quit_confirm {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut quit = false;
+        let mut stay = false;
+        modal(&ctx, "lwk_quit", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(glyph::WARNING).font(icon_font(20.0)).color(GOLD));
+                ui.label(egui::RichText::new("Files are still being copied").size(17.0).color(TEXT));
+            });
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("If you close LwkExplorer now, the copy stops and the last file may be incomplete.")
+                    .color(TEXT_DIM),
+            );
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                stay = dialog_btn(ui, "Keep copying", true).clicked();
+                quit = dialog_btn(ui, "Close anyway", false).clicked();
+            });
+        });
+        if stay {
+            self.quit_confirm = false;
+        } else if quit {
+            self.quit_confirm = false;
+            self.quit();
+        }
+    }
+
+    fn settings_dialog(&mut self, ui: &mut Ui) {
+        let Some(view) = &self.settings else { return };
+        let (is_default, startup) = (view.is_default, view.startup);
+        let message = view.message.clone();
+        let ctx = ui.ctx().clone();
+        let mut close = ui.input(|i| i.key_pressed(Key::Escape));
+        let mut make_default = false;
+        let mut restore = false;
+        let mut keep_running = self.cfg.keep_running;
+        let mut start_with_windows = startup;
+        let mut show_hidden = self.cfg.show_hidden;
+        let mut show_preview = self.cfg.show_preview;
+        modal(&ctx, "lwk_settings", |ui| {
+            ui.set_width(440.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(glyph::SETTINGS).font(icon_font(18.0)).color(GOLD));
+                ui.label(egui::RichText::new("Settings").size(18.0).color(TEXT));
+            });
+            ui.add_space(12.0);
+
+            ui.label(egui::RichText::new("DEFAULT FILE MANAGER").size(11.0).strong().color(TEXT_DIM));
+            ui.add_space(4.0);
+            let (g, text, color) = if is_default {
+                (glyph::CHECK, "LwkExplorer opens your folders, drives and Win+E.", GOLD_LIGHT)
+            } else {
+                (glyph::EXPLORER, "Windows Explorer opens your folders right now.", TEXT)
+            };
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(g).font(icon_font(13.0)).color(GOLD));
+                ui.label(egui::RichText::new(text).color(color));
+            });
+            ui.add_space(6.0);
+            if is_default {
+                restore = dialog_btn(ui, "Restore Windows Explorer", false).clicked();
+            } else {
+                make_default = dialog_btn(ui, "Make LwkExplorer the default", true).clicked();
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Win+E, This PC and folders opened from the desktop or other apps will open here. \
+                         Anything LwkExplorer can't show, like Control Panel, still opens in Windows Explorer. \
+                         You can switch back here at any time.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_DIM),
+                );
+            }
+            if let Some((msg, ok)) = &message {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(msg).size(12.5).color(if *ok { GOLD_LIGHT } else { DANGER }));
+            }
+
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new("SPEED").size(11.0).strong().color(TEXT_DIM));
+            ui.add_space(2.0);
+            check_row(ui, &mut keep_running, "Keep running in the tray so it opens instantly");
+            check_row(ui, &mut start_with_windows, "Start with Windows (hidden in the tray)");
+
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new("VIEW").size(11.0).strong().color(TEXT_DIM));
+            ui.add_space(2.0);
+            check_row(ui, &mut show_hidden, "Show hidden files");
+            check_row(ui, &mut show_preview, "Show the preview pane");
+
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                close |= dialog_btn(ui, "Done", true).clicked();
+                ui.label(
+                    egui::RichText::new(format!("LwkExplorer {}", env!("CARGO_PKG_VERSION"))).size(11.5).color(TEXT_DIM),
+                );
+            });
+        });
+
+        if make_default {
+            let msg = match system::make_default() {
+                Ok(exe) => (format!("Done. Folders now open with {}", exe.display()), true),
+                Err(e) => (e, false),
+            };
+            self.settings = Some(SettingsView { is_default: system::is_default(), startup, message: Some(msg) });
+        }
+        if restore {
+            system::restore_explorer();
+            let msg = ("Windows Explorer is back as the default.".to_owned(), true);
+            self.settings = Some(SettingsView { is_default: system::is_default(), startup, message: Some(msg) });
+        }
+        if start_with_windows != startup {
+            let res = system::set_start_with_windows(start_with_windows);
+            if let Some(v) = &mut self.settings {
+                v.startup = system::starts_with_windows();
+                if let Err(e) = res {
+                    v.message = Some((e, false));
+                }
+            }
+        }
+        if keep_running != self.cfg.keep_running
+            || show_hidden != self.cfg.show_hidden
+            || show_preview != self.cfg.show_preview
+        {
+            if show_hidden != self.cfg.show_hidden {
+                self.mark_all_dirty();
+            }
+            self.cfg.keep_running = keep_running;
+            self.cfg.show_hidden = show_hidden;
+            self.cfg.show_preview = show_preview;
+            self.cfg.save();
+            self.update_tray();
+        }
+        if close {
+            self.settings = None;
+        }
+    }
+
     /// The rename box, drawn on top of the item being renamed.
     fn rename_editor(&mut self, ui: &mut Ui) {
         let Some(rect) = *self.rename_rect.borrow() else { return };
@@ -1898,9 +2192,34 @@ impl eframe::App for App {
         if self.bench && self.frames == 1 {
             crate::bench::mark("frame 1 painted");
         }
+        // Runs even while the window is hidden in the tray.
+        let requests: Vec<String> = match &self.ipc_rx {
+            Some(rx) => rx.try_iter().map(|instance::Msg::Open(s)| s).collect(),
+            None => Vec::new(),
+        };
+        for r in requests {
+            self.open_request(&r);
+        }
+        let tray_msgs: Vec<tray::Msg> = self.tray_rx.try_iter().collect();
+        for m in tray_msgs {
+            match m {
+                tray::Msg::Show => {
+                    if self.hidden {
+                        self.load(self.active, true, false);
+                    }
+                    self.show_window();
+                }
+                tray::Msg::Quit => self.quit(),
+            }
+        }
+        if self.hidden {
+            // Keep file operations ticking while hidden.
+            self.pump();
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.handle_close_request(ui);
         self.pump();
         self.handle_keys(ui);
         self.item_rects.borrow_mut().clear();
@@ -1925,6 +2244,8 @@ impl eframe::App for App {
         self.ops_panel(ui, &mut acts);
         self.conflict_dialog(ui, &mut acts);
         self.confirm_dialog(ui, &mut acts);
+        self.quit_dialog(ui);
+        self.settings_dialog(ui);
         self.drag_badge(ui);
         self.external_drop(ui);
         // Mouse released somewhere that is not a drop target: drop nothing.
@@ -2095,7 +2416,32 @@ fn select_all_text(ctx: &egui::Context, id: Id, text: &str) {
 
 pub fn spawn_window(dir: &Path) {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).arg(dir).spawn();
+        let _ = std::process::Command::new(exe).arg("--new-window").arg(dir).spawn();
+    }
+}
+
+/// What a launch argument opens, plus a file name to select (when a file was
+/// passed, its folder opens with the file selected).
+fn location_for(target: &str) -> (Location, Option<String>) {
+    match system::parse_target(target) {
+        system::Target::Folder(p) => (Location::Folder(p), None),
+        system::Target::FileIn(p) => {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+            match p.parent() {
+                Some(dir) => (Location::Folder(dir.to_path_buf()), name),
+                None => (Location::ThisPc, None),
+            }
+        }
+        system::Target::ThisPc | system::Target::Explorer(_) => (Location::ThisPc, None),
+    }
+}
+
+/// Lets Windows page out what a hidden window does not need.
+fn trim_memory() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    // SAFETY: (-1, -1) is the documented way to trim the working set.
+    unsafe {
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 

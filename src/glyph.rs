@@ -59,3 +59,4 @@ pub const PAUSE: &str = "\u{E769}";
 pub const SHIELD: &str = "\u{EA18}";
 pub const SIZE: &str = "\u{E8EF}";
 pub const COPY_PATH: &str = "\u{E71B}";
+pub const SETTINGS: &str = "\u{E713}";
