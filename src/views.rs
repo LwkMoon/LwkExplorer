@@ -60,7 +60,13 @@ impl App {
                 }
                 if t.view.is_empty() {
                     if !t.loading {
-                        let msg = if t.filter.is_empty() { "This folder is empty" } else { "No items match the filter" };
+                        let msg = if t.loc.is_search() {
+                            "Nothing found"
+                        } else if t.filter.is_empty() {
+                            "This folder is empty"
+                        } else {
+                            "No items match. Press Enter to search subfolders too"
+                        };
                         centered_note(ui, glyph::FOLDER, msg);
                     } else if t.load_started.elapsed().as_millis() > 150 {
                         spinner(ui, area.center(), 14.0);
@@ -140,7 +146,8 @@ impl App {
             let tx = if k == SortKey::Name { r.left() + 34.0 } else { r.left() + 10.0 };
             let sorted = self.cfg.sort_key == k;
             let color = if sorted { GOLD } else { lerp_color(TEXT_DIM, GOLD_LIGHT, ht) };
-            let galley = p.layout_no_wrap(k.label().to_owned(), FontId::proportional(12.5), color);
+            let label = if k == SortKey::Type && self.t().loc.is_search() { "Folder" } else { k.label() };
+            let galley = p.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), color);
             let gw = galley.size().x;
             p.galley(pos2(tx, r.center().y - galley.size().y / 2.0), galley, color);
             if sorted {
@@ -296,7 +303,8 @@ impl App {
         let fade = if path_is_cut { 0.45 } else { 1.0 };
         let base_text = if e.hidden() { TEXT_DIM } else { TEXT };
         let name_color = lerp_color(base_text, GOLD_LIGHT, ht * 0.7).gamma_multiply(fade);
-        let renaming = t.rename.as_ref().is_some_and(|r| r.orig == e.name);
+        let renaming =
+            t.rename.as_ref().is_some_and(|r| r.orig == e.name && e.dir.as_deref().is_none_or(|d| d == r.dir.as_path()));
         let cy = rect.center().y;
         let ext = e.ext();
 
@@ -318,7 +326,15 @@ impl App {
                 let mut cx = cell.left() + name_w;
                 p.text(pos2(cx + 10.0, cy), Align2::LEFT_CENTER, fsx::format_time(e.modified), small.clone(), dim);
                 cx += 150.0;
-                let tg = elided(p, &e.type_name(), 12.5, dim, 114.0, 1, false);
+                // In search results this column shows where each item is.
+                let third = match (&t.loc, &e.dir) {
+                    (Location::Search { root, .. }, Some(d)) => {
+                        let rel = d.strip_prefix(root).unwrap_or(d);
+                        if rel.as_os_str().is_empty() { ".".to_owned() } else { rel.display().to_string() }
+                    }
+                    _ => e.type_name(),
+                };
+                let tg = elided(p, &third, 12.5, dim, 114.0, 1, false);
                 p.galley(pos2(cx + 10.0, cy - tg.size().y / 2.0), tg, dim);
                 cx += 130.0;
                 let size_text = if e.is_dir {
@@ -346,7 +362,7 @@ impl App {
             Layout::Tile => {
                 let icon = 46.0 * (1.0 + 0.05 * ht);
                 let ir = Rect::from_center_size(pos2(rect.left() + 8.0 + 23.0, cy), vec2(icon, icon));
-                paint_icon(p, ir, e.is_dir, ext, fade);
+                self.icon_or_thumb(p, ir, idx, e.is_dir, ext, fade, 96);
                 let tx = rect.left() + 66.0;
                 let tw = rect.right() - tx - 6.0;
                 let top = rect.top() + 8.0;
@@ -367,7 +383,7 @@ impl App {
                 // Icons grow a little under the mouse, so the hover is obvious.
                 let s = icon * (1.0 + 0.06 * ht);
                 let ir = Rect::from_center_size(pos2(rect.center().x, rect.top() + 6.0 + icon / 2.0), vec2(s, s));
-                paint_icon(p, ir, e.is_dir, ext, fade);
+                self.icon_or_thumb(p, ir, idx, e.is_dir, ext, fade, if icon >= 80.0 { 192 } else { 96 });
                 let ty = rect.top() + icon + 12.0;
                 if renaming {
                     *self.rename_rect.borrow_mut() =
@@ -409,6 +425,10 @@ impl App {
             acts.push(Act::Open(idx));
             ui.close();
         }
+        if t.loc.is_search() && menu_item(ui, glyph::FOLDER, "Open file location", "") {
+            acts.push(Act::OpenLocation(path.clone()));
+            ui.close();
+        }
         if e.is_dir {
             if menu_item(ui, glyph::NEW_TAB, "Open in new tab", "Middle click") {
                 acts.push(Act::GoNewTab(Location::Folder(path.clone())));
@@ -443,6 +463,10 @@ impl App {
             acts.push(Act::Paste(Some(path.clone())));
             ui.close();
         }
+        if multi && menu_item(ui, glyph::RENAME, "Rename all...", "F2") {
+            acts.push(Act::BulkRename);
+            ui.close();
+        }
         if !multi && menu_item(ui, glyph::RENAME, "Rename", "F2") {
             acts.push(Act::StartRename(idx));
             ui.close();
@@ -470,6 +494,10 @@ impl App {
         let term_dir = if e.is_dir { path.clone() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or_default() };
         if menu_item(ui, glyph::TERMINAL, "Open terminal here", "") {
             acts.push(Act::Terminal(term_dir));
+            ui.close();
+        }
+        if menu_item(ui, glyph::MORE, "Show more options", "Shift+F10") {
+            acts.push(Act::ShellMenu(t.paths_for(idx)));
             ui.close();
         }
         if menu_item(ui, glyph::EXPLORER, "Show in Windows Explorer", "") {
@@ -547,6 +575,10 @@ impl App {
             acts.push(Act::CopyText(dir.display().to_string()));
             ui.close();
         }
+        if menu_item(ui, glyph::MORE, "Show more options", "Shift+F10") {
+            acts.push(Act::ShellMenuBg(dir.to_path_buf()));
+            ui.close();
+        }
         if menu_item(ui, glyph::EXPLORER, "Open in Windows Explorer", "") {
             acts.push(Act::OpenPath(dir.to_path_buf(), Some("explore")));
             ui.close();
@@ -586,6 +618,45 @@ impl App {
                     resp.context_menu(|ui| folder_menu(ui, &k.path, pinned, acts));
                 }
             });
+            // Recently visited folders (not the ones already above).
+            let recent: Vec<std::path::PathBuf> = self
+                .cfg
+                .recent
+                .iter()
+                .filter(|p| !self.known.iter().any(|k| &k.path == *p) && p.parent().is_some())
+                .take(8)
+                .cloned()
+                .collect();
+            if !recent.is_empty() {
+                ui.add_space(22.0);
+                page_title(ui, "Recent folders");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    for path in &recent {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(210.0, 46.0), Sense::click());
+                        let target = self.drop_target(ui, &resp, rect, path, acts);
+                        let t = hover_t(ui, resp.id, resp.hovered() || target);
+                        let p = ui.painter();
+                        p.rect_filled(rect, CornerRadius::same(8), SURFACE);
+                        paint_hover(p, rect, t, 8, resp.is_pointer_button_down_on());
+                        icons::paint(p, Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(24.0, 24.0)), true, "");
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let ng = elided(p, &name, 13.5, lerp_color(TEXT, GOLD_LIGHT, t), rect.width() - 56.0, 1, false);
+                        p.galley(pos2(rect.left() + 44.0, rect.top() + 7.0), ng, TEXT);
+                        let parent = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                        let pg = elided(p, &parent, 11.0, TEXT_DIM, rect.width() - 56.0, 1, false);
+                        p.galley(pos2(rect.left() + 44.0, rect.top() + 25.0), pg, TEXT_DIM);
+                        let loc = Location::Folder(path.clone());
+                        if resp.middle_clicked() {
+                            acts.push(Act::GoNewTab(loc));
+                        } else if resp.clicked() {
+                            acts.push(Act::Go(loc));
+                        }
+                        let pinned = self.cfg.pinned.contains(path);
+                        resp.on_hover_text(path.display().to_string()).context_menu(|ui| folder_menu(ui, path, pinned, acts));
+                    }
+                });
+            }
             ui.add_space(22.0);
             page_title(ui, "Devices and drives");
             ui.horizontal_wrapped(|ui| {
@@ -718,6 +789,37 @@ impl App {
                 });
             });
     }
+}
+
+impl App {
+    /// Draws the Windows thumbnail when there is one (photos, videos, PDFs),
+    /// otherwise the normal icon. Missing thumbnails are requested in the
+    /// background and appear when ready.
+    fn icon_or_thumb(&self, p: &Painter, rect: Rect, idx: usize, is_dir: bool, ext: &str, fade: f32, px: i32) {
+        if self.cfg.thumbnails && !is_dir && has_thumbnail(ext) {
+            if let Some(path) = self.t().path_of(idx) {
+                let key = (path, px);
+                match self.thumbs.get(&key) {
+                    Some(Some(tex)) => {
+                        let s = tex.resolution_vec2();
+                        let scale = (rect.width() / s.x).min(rect.height() / s.y);
+                        let r = Rect::from_center_size(rect.center(), s * scale);
+                        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                        p.image(tex.id(), r, uv, Color32::WHITE.gamma_multiply(fade));
+                        p.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.0, BORDER), StrokeKind::Outside);
+                        return;
+                    }
+                    Some(None) => {}
+                    None => self.thumb_wanted.borrow_mut().push(key),
+                }
+            }
+        }
+        paint_icon(p, rect, is_dir, ext, fade);
+    }
+}
+
+fn has_thumbnail(ext: &str) -> bool {
+    matches!(icons::category(ext), icons::Cat::Image | icons::Cat::Video | icons::Cat::Pdf)
 }
 
 fn paint_icon(p: &Painter, rect: Rect, is_dir: bool, ext: &str, fade: f32) {

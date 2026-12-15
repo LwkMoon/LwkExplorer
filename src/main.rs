@@ -2,13 +2,16 @@
 
 mod app;
 mod bench;
+mod bulk;
 mod config;
 mod fsx;
 mod glyph;
 mod icons;
 mod instance;
 mod ops;
+mod palette;
 mod preview;
+mod shell;
 mod system;
 mod tab;
 mod theme;
@@ -30,6 +33,8 @@ pub struct Launch {
     pub background: bool,
     /// This process is the main instance and serves requests from later ones.
     pub serve: bool,
+    /// --search <text>: start with a search of the target folder.
+    pub search: Option<String>,
 }
 
 fn main() -> eframe::Result {
@@ -44,7 +49,24 @@ fn main() -> eframe::Result {
     let flag = |f: &str| args.iter().any(|a| a.eq_ignore_ascii_case(f));
     let background = flag("--background");
     let new_window = flag("--new-window");
-    let target = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+    let search_at = args.iter().position(|a| a.eq_ignore_ascii_case("--search"));
+    let search = search_at.and_then(|i| args.get(i + 1)).cloned();
+    let target = args
+        .iter()
+        .enumerate()
+        .find(|(i, a)| !a.starts_with("--") && search_at.is_none_or(|s| *i != s + 1))
+        .map(|(_, a)| a.clone())
+        .unwrap_or_default();
+
+    // Command line switches for scripts and installers. They print nothing
+    // (this is a windowed app); the exit code says whether it worked.
+    if flag("--make-default") {
+        std::process::exit(if system::make_default().is_ok() { 0 } else { 1 });
+    }
+    if flag("--restore-explorer") {
+        system::restore_explorer();
+        std::process::exit(if system::is_default() { 1 } else { 0 });
+    }
 
     // Control Panel, Recycle Bin and other special places go to Windows
     // Explorer, so nothing ever ends up as a dead end.
@@ -55,7 +77,7 @@ fn main() -> eframe::Result {
 
     // Already running? Hand the request over and quit. No window, no GPU
     // setup: this is what makes Win+E and folder opens instant.
-    let independent = new_window || bench::enabled();
+    let independent = new_window || bench::enabled() || std::env::var_os("LWK_SNAPSHOT").is_some();
     let primary = independent || instance::claim_primary();
     if !primary && instance::forward(&target) {
         return Ok(());
@@ -77,7 +99,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    let launch = Launch { target, background, serve: primary && !independent };
+    let launch = Launch { target, background, serve: primary && !independent, search };
     bench::mark("options ready");
     eframe::run_native("LwkExplorer", options, Box::new(move |cc| {
         bench::mark("window and GL ready");
