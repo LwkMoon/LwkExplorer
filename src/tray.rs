@@ -91,6 +91,23 @@ pub fn start(tx: Sender<Msg>, ctx: egui::Context) {
         .expect("spawn tray thread");
 }
 
+/// Shows a notification bubble from the tray icon (if it is running).
+pub fn notify(title: &str, text: &str) {
+    use windows_sys::Win32::UI::Shell::{NIF_INFO, NIIF_INFO, NIM_MODIFY};
+    let Some(&h) = HWND_CELL.get() else { return };
+    // SAFETY: modifies our own icon; strings are copied into fixed buffers.
+    unsafe {
+        let mut nid = icon_data(h as HWND);
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = NIIF_INFO;
+        let t: Vec<u16> = title.encode_utf16().take(63).collect();
+        nid.szInfoTitle[..t.len()].copy_from_slice(&t);
+        let b: Vec<u16> = text.encode_utf16().take(255).collect();
+        nid.szInfo[..b.len()].copy_from_slice(&b);
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
 /// Removes the icon (call before the process exits).
 pub fn stop() {
     if let Some(&h) = HWND_CELL.get() {

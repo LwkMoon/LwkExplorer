@@ -220,6 +220,8 @@ pub struct App {
     pub pane_rects: [Rect; 2],
     /// Details column widths for the pane being drawn: name, date, type, size.
     pub detail_cols: std::cell::Cell<[f32; 4]>,
+    taskbar_state: crate::shell::TaskbarState,
+    taskbar_at: Instant,
 }
 
 /// What the settings screen shows, read once when it opens.
@@ -327,6 +329,8 @@ impl App {
             focus_pane: 0,
             pane_rects: [Rect::NOTHING; 2],
             detail_cols: std::cell::Cell::new([300.0, 150.0, 130.0, 96.0]),
+            taskbar_state: crate::shell::TaskbarState::None,
+            taskbar_at: Instant::now(),
         };
         if let Some(name) = select {
             app.tabs[0].reselect.insert(name.clone());
@@ -610,6 +614,7 @@ impl App {
                 }
             }
         }
+        self.update_taskbar_and_notify();
         self.engine.cleanup();
         if self.engine.busy() {
             self.ctx.request_repaint_after(Duration::from_millis(250));
@@ -846,6 +851,62 @@ impl App {
     pub fn open_settings(&mut self) {
         self.settings =
             Some(SettingsView { is_default: system::is_default(), startup: system::starts_with_windows(), message: None });
+    }
+
+    /// Copy progress on the taskbar button, and a tray message when a long
+    /// job ends while the window is hidden or in the background.
+    fn update_taskbar_and_notify(&mut self) {
+        let (mut done, mut total, mut running, mut paused, mut scanning) = (0u64, 0u64, false, true, false);
+        for j in &self.engine.jobs {
+            let p = j.progress.lock().unwrap();
+            match p.phase() {
+                Phase::Queued | Phase::Scanning => {
+                    running = true;
+                    scanning = true;
+                    paused = false;
+                }
+                Phase::Running => {
+                    running = true;
+                    done += p.done_bytes;
+                    total += p.total_bytes;
+                    if !j.paused.load(std::sync::atomic::Ordering::Relaxed) {
+                        paused = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let state = if !running {
+            crate::shell::TaskbarState::None
+        } else if total == 0 || (scanning && done == 0) {
+            crate::shell::TaskbarState::Busy
+        } else if paused {
+            crate::shell::TaskbarState::Paused(done, total)
+        } else {
+            crate::shell::TaskbarState::Progress(done, total)
+        };
+        if state != self.taskbar_state && (self.taskbar_at.elapsed() > Duration::from_millis(250) || !running) {
+            self.taskbar_state = state;
+            self.taskbar_at = Instant::now();
+            if !self.hidden {
+                crate::shell::set_taskbar(state);
+            }
+        }
+        let in_background = self.hidden || !self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        for j in &mut self.engine.jobs {
+            if j.announced {
+                continue;
+            }
+            let p = j.progress.lock().unwrap();
+            if !matches!(p.phase(), Phase::Done | Phase::Cancelled) {
+                continue;
+            }
+            j.announced = true;
+            if in_background && self.tray_on && j.submitted.elapsed() > Duration::from_secs(8) {
+                let what = if p.errors.is_empty() { "Finished".to_owned() } else { format!("Finished with {} problems", p.errors.len()) };
+                crate::tray::notify(&j.title(), &what);
+            }
+        }
     }
 
     pub fn flash(&mut self, msg: String) {

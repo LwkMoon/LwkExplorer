@@ -107,6 +107,9 @@ pub struct Job {
     answer: Sender<(Choice, bool)>,
     pub undo_taken: bool,
     pub dismissed: bool,
+    pub submitted: Instant,
+    /// The finish notification was handled.
+    pub announced: bool,
 }
 
 impl Job {
@@ -174,6 +177,8 @@ impl Engine {
             answer,
             undo_taken: false,
             dismissed: false,
+            submitted: Instant::now(),
+            announced: false,
         });
         let _ = self.queue.send(Work { kind, sources, dest, progress, paused, cancel, answers });
         id

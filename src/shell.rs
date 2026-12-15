@@ -281,6 +281,92 @@ unsafe fn run_menu(hwnd: HWND, req: MenuRequest, extended: bool) -> windows::cor
 }
 
 // ---------------------------------------------------------------------------
+// Taskbar progress (the green fill on the taskbar button while copying)
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum TaskbarState {
+    None,
+    Progress(u64, u64),
+    Paused(u64, u64),
+    Busy,
+}
+
+thread_local! {
+    static TASKBAR: RefCell<Option<windows::Win32::UI::Shell::ITaskbarList3>> = const { RefCell::new(None) };
+}
+
+/// Our main window: the visible top-level window of this process.
+fn main_window() -> Option<HWND> {
+    static FOUND: OnceLock<isize> = OnceLock::new();
+    if let Some(&h) = FOUND.get() {
+        return Some(HWND(h as *mut _));
+    }
+    struct Search(u32, isize);
+    unsafe extern "system" fn each(h: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `data` points at the Search on the caller's stack.
+        unsafe {
+            let s = &mut *(data.0 as *mut Search);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == s.0 && IsWindowVisible(h).as_bool() && GetWindowTextLengthW(h) > 0 {
+                s.1 = h.0 as isize;
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut s = Search(std::process::id(), 0);
+    // SAFETY: the callback only touches `s` during this call.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut Search as isize));
+    }
+    if s.1 == 0 {
+        return None;
+    }
+    let _ = FOUND.set(s.1);
+    Some(HWND(s.1 as *mut _))
+}
+
+/// Shows copy progress on the taskbar button. Call on the UI thread.
+pub fn set_taskbar(state: TaskbarState) {
+    use windows::Win32::UI::Shell::{
+        ITaskbarList3, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED, TaskbarList,
+    };
+    let Some(hwnd) = main_window() else { return };
+    TASKBAR.with(|tb| {
+        let mut tb = tb.borrow_mut();
+        if tb.is_none() {
+            com_init();
+            // SAFETY: COM object used on this (UI) thread only.
+            let list: Option<ITaskbarList3> = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok() };
+            if let Some(l) = &list {
+                // SAFETY: as above.
+                if unsafe { l.HrInit() }.is_err() {
+                    return;
+                }
+            }
+            *tb = list;
+        }
+        let Some(list) = tb.as_ref() else { return };
+        // SAFETY: valid window of this process.
+        unsafe {
+            let _ = match state {
+                TaskbarState::None => list.SetProgressState(hwnd, TBPF_NOPROGRESS),
+                TaskbarState::Busy => list.SetProgressState(hwnd, TBPF_INDETERMINATE),
+                TaskbarState::Progress(done, total) => {
+                    let _ = list.SetProgressState(hwnd, TBPF_NORMAL);
+                    list.SetProgressValue(hwnd, done, total.max(1))
+                }
+                TaskbarState::Paused(done, total) => {
+                    let _ = list.SetProgressState(hwnd, TBPF_PAUSED);
+                    list.SetProgressValue(hwnd, done, total.max(1))
+                }
+            };
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Dragging files out to other apps
 
 #[windows::core::implement(windows::Win32::System::Ole::IDropSource)]
@@ -498,6 +584,17 @@ mod tests {
         };
         let all = names.join(" | ").to_lowercase();
         assert!(all.contains("new") && all.contains("properties"), "menu: {all}");
+    }
+
+    #[test]
+    fn taskbar_progress_object_initializes() {
+        use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
+        com_init();
+        // SAFETY: COM object used on the test thread only.
+        unsafe {
+            let list: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).unwrap();
+            list.HrInit().unwrap();
+        }
     }
 
     #[test]
