@@ -119,6 +119,11 @@ pub struct App {
     typeahead: String,
     typeahead_at: Instant,
     status_msg: Option<(String, Instant)>,
+
+    /// LWK_BENCH=1: close right after the first frames are on screen, used to
+    /// measure startup time from outside.
+    bench: bool,
+    frames: u32,
 }
 
 impl App {
@@ -167,6 +172,8 @@ impl App {
             typeahead: String::new(),
             typeahead_at: Instant::now(),
             status_msg: None,
+            bench: std::env::var_os("LWK_BENCH").is_some(),
+            frames: 0,
         };
         app.load(true);
         app
@@ -1453,6 +1460,11 @@ impl eframe::App for App {
         self.content(ui, &mut acts);
         self.scroll_to_cursor = false;
         self.apply(acts);
+
+        self.frames += 1;
+        if self.bench && self.frames >= 2 && !self.loading {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        }
     }
 }
 
