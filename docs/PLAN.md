@@ -148,7 +148,8 @@ Windows shell menu checks).
 - (done, tested) Fonts for Chinese, Japanese, Korean, Indic and symbol names,
   loaded only when a name needs them
 - (done) Ctrl+mouse wheel changes the icon size
-- Optional dual pane mode (F3)
+- (done) Dual pane mode (F3) with copy or move to the other pane
+- (done) Details columns adapt to narrow panes
 - Resizable columns in Details view
 
 ### Milestone 4: Replace Explorer (v0.4) (done)

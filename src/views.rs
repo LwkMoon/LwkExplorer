@@ -29,6 +29,38 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 6, right: 2, top: 2, bottom: 0 }))
             .show(ui, |ui| {
+                if !self.dual {
+                    self.content_body(ui, acts, true);
+                    return;
+                }
+                // Dual pane: the same view drawn twice, once per pane's tab.
+                let full = ui.max_rect();
+                let half = (full.width() - 8.0) / 2.0;
+                let rects = [
+                    Rect::from_min_size(full.min, vec2(half, full.height())),
+                    Rect::from_min_max(pos2(full.min.x + half + 8.0, full.min.y), full.max),
+                ];
+                for pane in 0..2 {
+                    self.active = self.pane_tabs[pane];
+                    let focused = pane == self.focus_pane;
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rects[pane]), |ui| {
+                        ui.set_clip_rect(rects[pane]);
+                        self.content_body(ui, acts, focused);
+                    });
+                    self.tm().scroll_to_cursor = false;
+                    let bar = Rect::from_min_size(rects[pane].min, vec2(rects[pane].width(), 2.0));
+                    ui.painter().rect_filled(bar, CornerRadius::same(1), if focused { GOLD } else { BORDER });
+                }
+                let mid = full.min.x + half + 4.0;
+                ui.painter().line_segment([pos2(mid, full.top()), pos2(mid, full.bottom())], Stroke::new(1.0, BORDER));
+                self.pane_rects = rects;
+                self.active = self.pane_tabs[self.focus_pane];
+            });
+    }
+
+    fn content_body(&mut self, ui: &mut Ui, acts: &mut Vec<Act>, focused: bool) {
+        {
+            {
                 if self.t().loc == Location::ThisPc {
                     self.this_pc(ui, acts);
                     return;
@@ -38,7 +70,14 @@ impl App {
                     return;
                 }
                 let area = ui.max_rect();
-                let bg = ui.interact(area, Id::unique(("lwk_bg", self.t().nav_id)), Sense::click_and_drag());
+                let bg = ui.interact(area, Id::unique(("lwk_bg", self.t().view_key())), Sense::click_and_drag());
+                // In dual pane, dropping on the other pane's empty space puts
+                // the items into its folder.
+                if !focused {
+                    if let Some(dir) = self.t().loc.dir().cloned() {
+                        self.drop_target(ui, &bg, area, &dir, acts);
+                    }
+                }
                 if bg.clicked() {
                     acts.push(Act::ClearSel);
                 }
@@ -71,7 +110,9 @@ impl App {
                     } else if t.load_started.elapsed().as_millis() > 150 {
                         spinner(ui, area.center(), 14.0);
                     }
-                    self.finish_band(ui, &bg);
+                    if focused {
+                        self.finish_band(ui, &bg);
+                    }
                     return;
                 }
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -80,8 +121,11 @@ impl App {
                     ViewMode::List => self.list_view(ui, acts),
                     mode => self.grid(ui, acts, mode),
                 }
-                self.finish_band(ui, &bg);
-            });
+                if focused {
+                    self.finish_band(ui, &bg);
+                }
+            }
+        }
     }
 
     /// Rubber band selection: drag on empty space to select a rectangle.
@@ -98,8 +142,8 @@ impl App {
         p.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.0, GOLD), StrokeKind::Inside);
         let mut sel = band.base.clone();
         sel.resize(self.t().entries.len(), false);
-        for (idx, ir) in self.item_rects.borrow().iter() {
-            if ir.intersects(r) {
+        for (tab, idx, ir) in self.item_rects.borrow().iter() {
+            if *tab == self.active && ir.intersects(r) {
                 sel[*idx] = if band.additive { !band.base.get(*idx).copied().unwrap_or(false) } else { true };
             }
         }
@@ -131,15 +175,19 @@ impl App {
     fn details(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let row_h = 26.0;
         let w = ui.available_width();
-        let (c_date, c_type, c_size) = (150.0, 130.0, 96.0);
-        let name_w = (w - c_date - c_type - c_size - 14.0).max(160.0);
+        // Narrow (dual pane): drop the Type column, then Date, to keep names readable.
+        let c_type = if w < 640.0 { 0.0 } else { 130.0 };
+        let c_date = if w < 420.0 { 0.0 } else { 150.0 };
+        let c_size = 96.0;
+        let name_w = (w - c_date - c_type - c_size - 14.0).max(140.0);
+        self.detail_cols.set([name_w, c_date, c_type, c_size]);
         let cols = [(SortKey::Name, name_w), (SortKey::Modified, c_date), (SortKey::Type, c_type), (SortKey::Size, c_size)];
 
         let (hr, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
         let mut x = hr.left();
-        for (k, cw) in cols {
+        for (k, cw) in cols.into_iter().filter(|(_, cw)| *cw > 0.0) {
             let r = Rect::from_min_size(pos2(x, hr.top()), vec2(cw, 28.0));
-            let resp = ui.interact(r, Id::unique(("lwk_hdr", k as u8)), Sense::click());
+            let resp = ui.interact(r, Id::unique(("lwk_hdr", self.t().view_key(), k as u8)), Sense::click());
             let ht = hover_t(ui, resp.id, resp.hovered());
             let p = ui.painter();
             paint_hover(p, r.shrink(1.0), ht, 4, resp.is_pointer_button_down_on());
@@ -171,7 +219,7 @@ impl App {
         t.step_h = 0;
         t.step_v = 1;
         t.page = page;
-        let mut sa = ScrollArea::vertical().id_salt(("lwk_details", self.t().nav_id)).auto_shrink([false, false]);
+        let mut sa = ScrollArea::vertical().id_salt(("lwk_details", self.t().view_key())).auto_shrink([false, false]);
         if let Some(off) = self.t().cursor_pos().and_then(|p| self.fix_scroll(p, row_h)) {
             sa = sa.vertical_scroll_offset(off);
         }
@@ -198,7 +246,7 @@ impl App {
         t.step_v = 1;
         t.page = rpc;
 
-        let mut sa = ScrollArea::horizontal().id_salt(("lwk_list", self.t().nav_id)).auto_shrink([false, false]);
+        let mut sa = ScrollArea::horizontal().id_salt(("lwk_list", self.t().view_key())).auto_shrink([false, false]);
         if let Some(off) = self.t().cursor_pos().and_then(|p| self.fix_scroll(p / rpc, cw)) {
             sa = sa.horizontal_scroll_offset(off);
         }
@@ -247,7 +295,7 @@ impl App {
         t.step_v = cols;
         t.page = page;
 
-        let mut sa = ScrollArea::vertical().id_salt(("lwk_grid", self.t().nav_id)).auto_shrink([false, false]);
+        let mut sa = ScrollArea::vertical().id_salt(("lwk_grid", self.t().view_key())).auto_shrink([false, false]);
         if let Some(off) = self.t().cursor_pos().and_then(|p| self.fix_scroll(p / cols, cell.y)) {
             sa = sa.vertical_scroll_offset(off);
         }
@@ -280,9 +328,9 @@ impl App {
             Layout::Inline => cell.shrink2(vec2(2.0, 1.0)),
             _ => cell.shrink(3.0),
         };
-        let id = Id::unique(("lwk_item", t.nav_id, idx));
+        let id = Id::unique(("lwk_item", t.view_key(), idx));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
-        self.item_rects.borrow_mut().push((idx, rect));
+        self.item_rects.borrow_mut().push((self.active, idx, rect));
         let dir_path = if e.is_dir { t.path_of(idx) } else { None };
         let is_target = dir_path.as_ref().is_some_and(|d| self.drop_target(ui, &resp, rect, d, acts));
         let hovered = (resp.hovered() && self.drag.is_none()) || is_target;
@@ -323,9 +371,12 @@ impl App {
                 }
                 let small = FontId::proportional(12.5);
                 let dim = lerp_color(TEXT_DIM, TEXT, ht * 0.5).gamma_multiply(fade);
+                let [_, c_date, c_type, c_size] = self.detail_cols.get();
                 let mut cx = cell.left() + name_w;
-                p.text(pos2(cx + 10.0, cy), Align2::LEFT_CENTER, fsx::format_time(e.modified), small.clone(), dim);
-                cx += 150.0;
+                if c_date > 0.0 {
+                    p.text(pos2(cx + 10.0, cy), Align2::LEFT_CENTER, fsx::format_time(e.modified), small.clone(), dim);
+                }
+                cx += c_date;
                 // In search results this column shows where each item is.
                 let third = match (&t.loc, &e.dir) {
                     (Location::Search { root, .. }, Some(d)) => {
@@ -334,9 +385,11 @@ impl App {
                     }
                     _ => e.type_name(),
                 };
-                let tg = elided(p, &third, 12.5, dim, 114.0, 1, false);
-                p.galley(pos2(cx + 10.0, cy - tg.size().y / 2.0), tg, dim);
-                cx += 130.0;
+                if c_type > 0.0 {
+                    let tg = elided(p, &third, 12.5, dim, c_type - 16.0, 1, false);
+                    p.galley(pos2(cx + 10.0, cy - tg.size().y / 2.0), tg, dim);
+                }
+                cx += c_type;
                 let size_text = if e.is_dir {
                     match dir_path.as_ref().and_then(|d| self.sizes.get(d)) {
                         Some(SizeState::Done(b, _)) => fsx::format_size(*b),
@@ -347,7 +400,7 @@ impl App {
                     fsx::format_size(e.size)
                 };
                 let sc = if e.is_dir { GOLD_DARK } else { dim };
-                p.text(pos2(cx + 96.0 - 12.0, cy), Align2::RIGHT_CENTER, size_text, small, sc);
+                p.text(pos2(cx + c_size - 12.0, cy), Align2::RIGHT_CENTER, size_text, small, sc);
             }
             Layout::Inline => {
                 let ir = Rect::from_center_size(pos2(rect.left() + 16.0, cy), vec2(17.0, 17.0)).expand(ht * 1.0);
@@ -466,6 +519,16 @@ impl App {
         if multi && menu_item(ui, glyph::RENAME, "Rename all...", "F2") {
             acts.push(Act::BulkRename);
             ui.close();
+        }
+        if self.dual {
+            if menu_item(ui, glyph::COPY, "Copy to other pane", "") {
+                acts.push(Act::ToOtherPane(false));
+                ui.close();
+            }
+            if menu_item(ui, glyph::MOVE, "Move to other pane", "") {
+                acts.push(Act::ToOtherPane(true));
+                ui.close();
+            }
         }
         if menu_item(ui, glyph::ZIP, "Compress to ZIP", "") {
             acts.push(Act::Compress(t.paths_for(idx)));

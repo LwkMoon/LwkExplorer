@@ -29,6 +29,8 @@ replace Windows Explorer, and switching back is one click.
 - Address bar with folder suggestions as you type
 - Preview pane for images, text and code
 - Recent folders on the This PC page, optional reopening of last session
+- Dual pane (F3): two folders side by side, copy or move between them
+- Folder tree in the sidebar
 - File names in any language (Chinese, Japanese, Korean, Hindi, Arabic...)
 
 **File operations**
@@ -66,6 +68,7 @@ replace Windows Explorer, and switching back is one click.
 | Ctrl+F, then Enter | Filter this folder, then search subfolders |
 | Shift+F10 | Windows right-click menu |
 | Alt+P | Preview pane |
+| F3 | Dual pane |
 | Alt+Enter | Properties |
 | Ctrl+Shift+1 to 7 | Switch view |
 | Ctrl+N | New window |

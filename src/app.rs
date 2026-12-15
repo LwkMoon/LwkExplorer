@@ -87,6 +87,9 @@ pub enum Act {
     Palette,
     Compress(Vec<PathBuf>),
     Extract(PathBuf),
+    ToggleDual,
+    /// Copy (false) or move (true) the selection to the other pane's folder.
+    ToOtherPane(bool),
 }
 
 pub enum Undo {
@@ -148,7 +151,7 @@ pub struct App {
     pub drag: Option<Drag>,
     pub band: Option<Band>,
     /// Item rects drawn this frame (for rubber band selection).
-    pub item_rects: RefCell<Vec<(usize, Rect)>>,
+    pub item_rects: RefCell<Vec<(usize, usize, Rect)>>,
     /// Where the rename box goes this frame, if the item is on screen.
     pub rename_rect: RefCell<Option<Rect>>,
 
@@ -208,6 +211,15 @@ pub struct App {
     tree_rx: Receiver<(PathBuf, Vec<PathBuf>)>,
     /// Scroll the sidebar to the current folder once it is drawn.
     tree_scroll: std::cell::Cell<bool>,
+
+    /// Dual pane (F3): which tab each pane shows, which pane has focus, and
+    /// where the panes were drawn last frame (for click to focus).
+    pub dual: bool,
+    pub pane_tabs: [usize; 2],
+    pub focus_pane: usize,
+    pub pane_rects: [Rect; 2],
+    /// Details column widths for the pane being drawn: name, date, type, size.
+    pub detail_cols: std::cell::Cell<[f32; 4]>,
 }
 
 /// What the settings screen shows, read once when it opens.
@@ -310,6 +322,11 @@ impl App {
             tree_tx,
             tree_rx,
             tree_scroll: std::cell::Cell::new(false),
+            dual: false,
+            pane_tabs: [0, 0],
+            focus_pane: 0,
+            pane_rects: [Rect::NOTHING; 2],
+            detail_cols: std::cell::Cell::new([300.0, 150.0, 130.0, 96.0]),
         };
         if let Some(name) = select {
             app.tabs[0].reselect.insert(name.clone());
@@ -324,6 +341,7 @@ impl App {
         match std::env::var("LWK_OPEN").as_deref() {
             Ok("settings") => app.open_settings(),
             Ok("palette") => app.palette = Some(crate::palette::Palette::new()),
+            Ok("dual") => app.toggle_dual(),
             _ => {}
         }
         crate::bench::mark("app state ready");
@@ -833,7 +851,13 @@ impl App {
         self.next_uid += 1;
         let at = self.active + 1;
         self.tabs.insert(at, Tab::new(uid, loc));
+        for p in &mut self.pane_tabs {
+            if *p >= at {
+                *p += 1;
+            }
+        }
         self.active = at;
+        self.pane_tabs[self.focus_pane] = at;
         self.load(at, true, false);
     }
 
@@ -846,14 +870,90 @@ impl App {
         if self.active >= self.tabs.len() || self.active > i {
             self.active = self.active.saturating_sub(1);
         }
+        for p in &mut self.pane_tabs {
+            if *p > i || *p >= self.tabs.len() {
+                *p = p.saturating_sub(1);
+            }
+        }
+        self.pane_tabs[self.focus_pane] = self.active;
+        self.fix_panes();
         self.after_location_change();
     }
 
     fn switch_tab(&mut self, i: usize) {
         if i < self.tabs.len() && i != self.active {
+            if self.dual && self.pane_tabs[1 - self.focus_pane] == i {
+                self.focus_pane = 1 - self.focus_pane;
+            }
             self.active = i;
+            self.pane_tabs[self.focus_pane] = i;
             self.after_location_change();
         }
+    }
+
+    /// Turns dual pane on or off. With one tab, a second one is opened on the
+    /// same folder for the other side.
+    fn toggle_dual(&mut self) {
+        if self.dual {
+            self.dual = false;
+            return;
+        }
+        if self.tabs.len() == 1 {
+            let uid = self.next_uid;
+            self.next_uid += 1;
+            self.tabs.push(Tab::new(uid, self.t().loc.clone()));
+            self.load(1, true, false);
+        }
+        let other = if self.active + 1 < self.tabs.len() { self.active + 1 } else { self.active - 1 };
+        self.pane_tabs = [self.active, other];
+        self.focus_pane = 0;
+        self.dual = true;
+    }
+
+    /// Keeps the pane tab indices valid after tabs change.
+    fn fix_panes(&mut self) {
+        let n = self.tabs.len();
+        if n < 2 {
+            self.dual = false;
+            self.pane_tabs = [0, 0];
+            self.focus_pane = 0;
+            return;
+        }
+        for p in &mut self.pane_tabs {
+            *p = (*p).min(n - 1);
+        }
+        self.pane_tabs[self.focus_pane] = self.active;
+        let f = self.focus_pane;
+        if self.pane_tabs[1 - f] == self.pane_tabs[f] {
+            self.pane_tabs[1 - f] = if self.active + 1 < n { self.active + 1 } else { self.active - 1 };
+        }
+    }
+
+    /// A click in the other pane gives it focus before anything else runs, so
+    /// the click acts on that pane's folder.
+    fn focus_pane_under_pointer(&mut self, ui: &Ui) {
+        if !self.dual {
+            return;
+        }
+        self.fix_panes();
+        let pressed = ui.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
+        let other = 1 - self.focus_pane;
+        if pressed.is_some_and(|p| self.pane_rects[other].contains(p)) {
+            self.focus_pane = other;
+            self.active = self.pane_tabs[other];
+            self.addr_editing = false;
+            self.addr_text = self.t().loc.text();
+            let title = format!("{} - LwkExplorer", self.t().loc.short_name());
+            self.ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        }
+    }
+
+    /// Folder shown in the pane without focus (dual pane only).
+    pub fn other_pane_dir(&self) -> Option<PathBuf> {
+        if !self.dual {
+            return None;
+        }
+        self.tabs.get(self.pane_tabs[1 - self.focus_pane]).and_then(|t| t.loc.dir().cloned())
     }
 
     // -----------------------------------------------------------------------
@@ -1190,6 +1290,7 @@ impl App {
                             }
                         }
                         Key::P if m.alt => self.toggle_preview(),
+                        Key::F3 => self.toggle_dual(),
                         Key::ArrowLeft if m.alt => self.go_back(),
                         Key::ArrowRight if m.alt => self.go_forward(),
                         Key::ArrowUp if m.alt => self.go_up(),
@@ -1533,6 +1634,15 @@ impl App {
                 Act::ShellMenu(paths) => crate::shell::show_menu(crate::shell::MenuRequest::Items(paths), mods.shift),
                 Act::BulkRename => self.open_bulk_rename(),
                 Act::Compress(paths) => self.compress(paths),
+                Act::ToggleDual => self.toggle_dual(),
+                Act::ToOtherPane(mv) => {
+                    if let Some(dest) = self.other_pane_dir() {
+                        let paths = self.t().selected_paths();
+                        if !paths.is_empty() {
+                            self.engine.submit(if mv { Kind::Move } else { Kind::Copy }, paths, dest);
+                        }
+                    }
+                }
                 Act::Extract(archive) => self.extract(archive),
                 Act::FocusFilter => self.focus_filter = true,
                 Act::Palette => self.palette = Some(crate::palette::Palette::new()),
@@ -1618,6 +1728,14 @@ impl App {
                             );
                         } else {
                             p.rect_filled(shape_rect.shrink2(vec2(0.0, 2.0)), CornerRadius::same(6), lerp_color(SIDEBAR, HOVER_GOLD, t));
+                        }
+                        if !active && self.dual && i == self.pane_tabs[1 - self.focus_pane] {
+                            // The tab showing in the other pane.
+                            p.rect_filled(
+                                Rect::from_min_size(pos2(rect.left() + 10.0, rect.top()), vec2(rect.width() - 20.0, 2.0)),
+                                CornerRadius::same(1),
+                                GOLD_DARK,
+                            );
                         }
                         let loc = self.tabs[i].loc.clone();
                         let g = if loc == Location::ThisPc { glyph::PC } else { glyph::FOLDER };
@@ -2053,6 +2171,10 @@ impl App {
                             acts.push(Act::TogglePreview);
                             ui.close();
                         }
+                        if check_item(ui, self.dual, "Dual pane   F3") {
+                            acts.push(Act::ToggleDual);
+                            ui.close();
+                        }
                     });
                     let more = cmd_btn(ui, glyph::MORE, "", false, true).on_hover_text("More");
                     egui::Popup::menu(&more).show(|ui| {
@@ -2370,7 +2492,6 @@ impl App {
             for a in dir.ancestors().skip(1) {
                 self.tree_open.insert(a.to_path_buf());
             }
-            self.tree_scroll.set(true);
         }
     }
 
@@ -2841,6 +2962,11 @@ impl App {
         c.push(("Close tab".into(), "Ctrl+W", Act::CloseTab(self.active)));
         c.push(("Toggle hidden files".into(), "", Act::ToggleHidden));
         c.push(("Toggle preview pane".into(), "Alt+P", Act::TogglePreview));
+        c.push(("Toggle dual pane".into(), "F3", Act::ToggleDual));
+        if self.dual && has_sel {
+            c.push(("Copy to other pane".into(), "", Act::ToOtherPane(false)));
+            c.push(("Move to other pane".into(), "", Act::ToOtherPane(true)));
+        }
         for v in ViewMode::ALL {
             c.push((format!("View: {}", v.label()), "", Act::SetView(v)));
         }
@@ -3121,6 +3247,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.focus_pane_under_pointer(ui);
         self.handle_close_request(ui);
         self.pump();
         self.handle_keys(ui);

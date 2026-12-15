@@ -147,6 +147,12 @@ impl Tab {
         }
     }
 
+    /// Unique per tab and per visited folder: keys widget ids and scroll
+    /// positions, so two panes showing different tabs never mix them up.
+    pub fn view_key(&self) -> (u64, u64) {
+        (self.uid, self.nav_id)
+    }
+
     pub fn path_of(&self, idx: usize) -> Option<PathBuf> {
         let e = self.entries.get(idx)?;
         match &e.dir {
