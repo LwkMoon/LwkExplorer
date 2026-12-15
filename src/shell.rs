@@ -209,17 +209,23 @@ fn parse(path: &Path) -> windows::core::Result<*mut ITEMIDLIST> {
     Ok(pidl)
 }
 
-unsafe fn run_menu(hwnd: HWND, req: MenuRequest, extended: bool) -> windows::core::Result<()> {
-    // SAFETY: COM calls on this STA thread; pidls outlive the menu.
+/// Builds the Windows menu for a request without showing it. The pidls are
+/// returned too: they must outlive the menu.
+unsafe fn build_menu(
+    hwnd: HWND,
+    req: &MenuRequest,
+    extended: bool,
+) -> windows::core::Result<(IContextMenu, HMENU, Pidls)> {
+    // SAFETY: COM calls on an STA thread.
     unsafe {
         let mut pidls = Pidls(Vec::new());
-        let cm: IContextMenu = match &req {
+        let cm: IContextMenu = match req {
             MenuRequest::Items(paths) => {
                 for p in paths {
                     pidls.0.push(parse(p)?);
                 }
                 if pidls.0.is_empty() {
-                    return Ok(());
+                    return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG));
                 }
                 let parent: IShellFolder = SHBindToParent(pidls.0[0], None)?;
                 let children: Vec<*const ITEMIDLIST> =
@@ -239,6 +245,14 @@ unsafe fn run_menu(hwnd: HWND, req: MenuRequest, extended: bool) -> windows::cor
             flags |= CMF_EXTENDEDVERBS;
         }
         cm.QueryContextMenu(menu, 0, 1, 0x7FFF, flags).ok()?;
+        Ok((cm, menu, pidls))
+    }
+}
+
+unsafe fn run_menu(hwnd: HWND, req: MenuRequest, extended: bool) -> windows::core::Result<()> {
+    // SAFETY: COM calls on this STA thread; pidls outlive the menu.
+    unsafe {
+        let (cm, menu, _pidls) = build_menu(hwnd, &req, extended)?;
         ACTIVE.with(|a| *a.borrow_mut() = Some(cm.clone()));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -431,5 +445,81 @@ unsafe fn bitmap_to_image(hbm: HBITMAP) -> Option<egui::ColorImage> {
             }
         }
         Some(egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &buf))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Names of the top level entries of a Windows menu.
+    fn menu_names(menu: HMENU) -> Vec<String> {
+        // SAFETY: reads strings from a menu we own.
+        unsafe {
+            let n = GetMenuItemCount(Some(menu));
+            (0..n)
+                .filter_map(|i| {
+                    let mut buf = [0u16; 256];
+                    let len = GetMenuStringW(menu, i as u32, Some(&mut buf), MF_BYPOSITION);
+                    (len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]).replace('&', ""))
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn windows_menu_for_a_file_has_its_usual_entries() {
+        com_init();
+        let file = std::env::temp_dir().join(format!("lwk-menu-{}.txt", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        // SAFETY: test thread is STA after com_init.
+        let names = unsafe {
+            let (_cm, menu, _p) = build_menu(HWND::default(), &MenuRequest::Items(vec![file.clone()]), false).unwrap();
+            let names = menu_names(menu);
+            let _ = DestroyMenu(menu);
+            names
+        };
+        let _ = std::fs::remove_file(&file);
+        let all = names.join(" | ").to_lowercase();
+        assert!(names.len() > 3, "menu: {all}");
+        assert!(all.contains("open") && all.contains("properties"), "menu: {all}");
+    }
+
+    #[test]
+    fn windows_menu_for_folder_background_has_new_and_properties() {
+        com_init();
+        let dir = std::env::temp_dir();
+        // SAFETY: test thread is STA after com_init.
+        let names = unsafe {
+            let (_cm, menu, _p) = build_menu(HWND::default(), &MenuRequest::Background(dir), false).unwrap();
+            let names = menu_names(menu);
+            let _ = DestroyMenu(menu);
+            names
+        };
+        let all = names.join(" | ").to_lowercase();
+        assert!(all.contains("new") && all.contains("properties"), "menu: {all}");
+    }
+
+    #[test]
+    fn shortcuts_round_trip() {
+        let lnk = std::env::temp_dir().join(format!("lwk-link-{}.lnk", std::process::id()));
+        let target = std::env::temp_dir();
+        create_shortcut(&lnk, &target, "test").unwrap();
+        let back = resolve_shortcut(&lnk).unwrap();
+        let _ = std::fs::remove_file(&lnk);
+        assert_eq!(back.canonicalize().unwrap(), target.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn photos_get_real_thumbnails() {
+        com_init();
+        let windir = std::env::var("WINDIR").unwrap();
+        let img = PathBuf::from(windir).join(r"Web\Wallpaper\Windows\img0.jpg");
+        if !img.exists() {
+            return;
+        }
+        let t = thumbnail(&img, 96).expect("thumbnail");
+        let [w, h] = t.resolution();
+        assert!(w > 0 && h > 0 && w <= 96 && h <= 96, "{w}x{h}");
     }
 }
