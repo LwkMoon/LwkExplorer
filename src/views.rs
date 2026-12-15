@@ -176,9 +176,10 @@ impl App {
         let row_h = 26.0;
         let w = ui.available_width();
         // Narrow (dual pane): drop the Type column, then Date, to keep names readable.
-        let c_type = if w < 640.0 { 0.0 } else { 130.0 };
-        let c_date = if w < 420.0 { 0.0 } else { 150.0 };
-        let c_size = 96.0;
+        let [cd, ctp, cs] = self.cfg.col_widths;
+        let c_type = if w < 640.0 { 0.0 } else { ctp };
+        let c_date = if w < 420.0 { 0.0 } else { cd };
+        let c_size = cs;
         let name_w = (w - c_date - c_type - c_size - 14.0).max(140.0);
         self.detail_cols.set([name_w, c_date, c_type, c_size]);
         let cols = [(SortKey::Name, name_w), (SortKey::Modified, c_date), (SortKey::Type, c_type), (SortKey::Size, c_size)];
@@ -205,6 +206,31 @@ impl App {
             p.line_segment([pos2(r.right(), r.top() + 7.0), pos2(r.right(), r.bottom() - 7.0)], Stroke::new(1.0, BORDER));
             if resp.clicked() {
                 acts.push(Act::Sort(k));
+            }
+            // Drag the divider after a column to resize (the last one is the edge).
+            if k != SortKey::Size {
+                let grip = Rect::from_center_size(pos2(r.right(), r.center().y), vec2(8.0, 28.0));
+                let g = ui.interact(grip, resp.id.with("resize"), Sense::drag());
+                if g.hovered() || g.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    ui.painter().line_segment([grip.center_top(), grip.center_bottom()], Stroke::new(2.0, GOLD));
+                }
+                if g.dragged() {
+                    let dx = g.drag_delta().x;
+                    let cw = &mut self.cfg.col_widths;
+                    match k {
+                        // Widening the name takes room from the date column.
+                        SortKey::Name => cw[0] -= dx,
+                        SortKey::Modified => cw[0] += dx,
+                        _ => cw[1] += dx,
+                    }
+                    for c in cw.iter_mut() {
+                        *c = c.clamp(60.0, 420.0);
+                    }
+                }
+                if g.drag_stopped() {
+                    self.cfg.save();
+                }
             }
             x += cw;
         }

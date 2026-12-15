@@ -98,6 +98,8 @@ pub struct Config {
     /// Reopen the tabs from last time when starting without a folder.
     pub restore_tabs: bool,
     pub last_tabs: Vec<PathBuf>,
+    /// Details view column widths: date, type, size (name takes the rest).
+    pub col_widths: [f32; 3],
 }
 
 impl Default for Config {
@@ -114,6 +116,7 @@ impl Default for Config {
             recent: Vec::new(),
             restore_tabs: false,
             last_tabs: Vec::new(),
+            col_widths: [150.0, 130.0, 96.0],
         }
     }
 }
@@ -152,6 +155,12 @@ impl Config {
                 "recent" => cfg.recent.push(PathBuf::from(v)),
                 "restore" => cfg.restore_tabs = v == "1",
                 "tab" => cfg.last_tabs.push(PathBuf::from(v)),
+                "cols" => {
+                    let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if let [a, b, c] = w[..] {
+                        cfg.col_widths = [a, b, c];
+                    }
+                }
                 _ => {}
             }
         }
@@ -169,6 +178,8 @@ impl Config {
         out.push_str(&format!("resident={}\n", self.keep_running as u8));
         out.push_str(&format!("thumbs={}\n", self.thumbnails as u8));
         out.push_str(&format!("restore={}\n", self.restore_tabs as u8));
+        let [a, b, c] = self.col_widths;
+        out.push_str(&format!("cols={a:.0},{b:.0},{c:.0}\n"));
         for p in &self.pinned {
             out.push_str(&format!("pin={}\n", p.display()));
         }
