@@ -11,17 +11,19 @@ use eframe::egui::{
 pub const BG: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
 pub const SIDEBAR: Color32 = Color32::from_rgb(0x13, 0x13, 0x16);
 pub const SURFACE: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1F);
-pub const HOVER: Color32 = Color32::from_rgb(0x22, 0x22, 0x27);
 pub const BORDER: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x31);
 pub const TEXT: Color32 = Color32::from_rgb(0xE9, 0xE6, 0xDF);
 pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8F, 0x8C, 0x85);
 pub const GOLD: Color32 = Color32::from_rgb(0xD4, 0xAF, 0x37);
 pub const GOLD_LIGHT: Color32 = Color32::from_rgb(0xF2, 0xD2, 0x74);
 pub const GOLD_DARK: Color32 = Color32::from_rgb(0x9C, 0x7C, 0x1E);
-/// Gold at ~18% over the background, for selected rows.
-pub const SEL: Color32 = Color32::from_rgba_premultiplied(38, 32, 10, 46);
-/// Gold at ~28%, for selected and hovered rows.
-pub const SEL_HOVER: Color32 = Color32::from_rgba_premultiplied(59, 49, 15, 70);
+/// Warm tint under hovered things.
+pub const HOVER_GOLD: Color32 = Color32::from_rgb(0x24, 0x20, 0x15);
+/// Fill while the mouse button is held on something.
+pub const PRESSED: Color32 = Color32::from_rgb(0x33, 0x2B, 0x14);
+/// Opaque selection fills (normal and hovered).
+pub const SEL_SOLID: Color32 = Color32::from_rgb(0x2A, 0x24, 0x12);
+pub const SEL_SOLID_HOVER: Color32 = Color32::from_rgb(0x38, 0x2F, 0x15);
 pub const DANGER: Color32 = Color32::from_rgb(0xE0, 0x6C, 0x5A);
 
 pub const ICON_FAMILY: &str = "icons";
@@ -58,27 +60,27 @@ pub fn apply(ctx: &egui::Context) {
     w.noninteractive.corner_radius = radius;
 
     w.inactive.bg_fill = SURFACE;
-    w.inactive.weak_bg_fill = SURFACE;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
     w.inactive.bg_stroke = Stroke::NONE;
     w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     w.inactive.corner_radius = radius;
 
-    w.hovered.bg_fill = HOVER;
-    w.hovered.weak_bg_fill = HOVER;
-    w.hovered.bg_stroke = Stroke::new(1.0, BORDER);
+    w.hovered.bg_fill = HOVER_GOLD;
+    w.hovered.weak_bg_fill = HOVER_GOLD;
+    w.hovered.bg_stroke = Stroke::new(1.0, GOLD_DARK);
     w.hovered.fg_stroke = Stroke::new(1.0, GOLD_LIGHT);
     w.hovered.corner_radius = radius;
     w.hovered.expansion = 0.0;
 
-    w.active.bg_fill = HOVER;
-    w.active.weak_bg_fill = HOVER;
+    w.active.bg_fill = PRESSED;
+    w.active.weak_bg_fill = PRESSED;
     w.active.bg_stroke = Stroke::new(1.0, GOLD_DARK);
     w.active.fg_stroke = Stroke::new(1.0, GOLD);
     w.active.corner_radius = radius;
     w.active.expansion = 0.0;
 
-    w.open.bg_fill = HOVER;
-    w.open.weak_bg_fill = HOVER;
+    w.open.bg_fill = HOVER_GOLD;
+    w.open.weak_bg_fill = HOVER_GOLD;
     w.open.bg_stroke = Stroke::new(1.0, BORDER);
     w.open.fg_stroke = Stroke::new(1.0, GOLD_LIGHT);
     w.open.corner_radius = radius;
