@@ -30,7 +30,7 @@ If it feels fast here, it feels fast everywhere.
 | Folder with 10,000 files | lists without freezing the UI |
 | UI thread | never touches the disk |
 
-## Current measurements (v0.1, release build, target machine)
+## Current measurements (v0.2, release build, target machine)
 
 Measured with `LWK_BENCH=<file>` (see `src/bench.rs`), times from process
 creation. The machine had other apps running, so numbers vary between runs.
@@ -40,7 +40,9 @@ creation. The machine had other apps running, so numbers vary between runs.
 | Idle RAM, 4,933 item folder | 48 MB working set, 38 MB private | under 50 MB |
 | Idle CPU | 0 ms over 5 s | 0% |
 | List System32 (4,933 items) | about 100 ms, UI never blocked | no freeze |
-| First frame on screen | 280 to 600 ms (median about 350) | under 200 ms |
+| First frame on screen | 216 to 319 ms (median 256) | under 200 ms |
+| Copy 700 MB file, same HDD | about 60 MB/s, UI stays responsive | |
+| Exe size | 5.6 MB | |
 | Windows Explorer, same machine | 84 MB working set | |
 
 Where startup time goes: about 25 ms for Windows to load the exe, about
@@ -84,7 +86,10 @@ Plan to hit 200 ms:
 
 ## Features
 
-### Milestone 1: Fast browsing (v0.1)
+Status: Milestone 1 and 2 are done, Milestone 3 is mostly done. Items marked
+(done) below are built and were tested in the running app.
+
+### Milestone 1: Fast browsing (v0.1) (done)
 
 - Window with obsidian and gold theme
 - Sidebar: Quick Access (Desktop, Downloads, Documents, Pictures, Music,
@@ -99,29 +104,38 @@ Plan to hit 200 ms:
 - Status bar with item count, selection count and selection size
 - Keyboard: arrows, Enter, Backspace, Alt+Left/Right, Ctrl+L, Ctrl+F, F5
 
-### Milestone 2: File operations (v0.2)
+### Milestone 2: File operations (v0.2) (done)
 
-- Custom copy and move engine on a background thread with large buffers,
-  tuned for HDDs (sequential reads, one file at a time per disk)
-- Operation queue with progress, real speed, pause, resume and cancel
-- Conflict dialog: replace, skip, keep both, apply to all
-- Cut, copy, paste (works with Windows clipboard, so paste from other apps works)
-- Delete to Recycle Bin, Shift+Delete for permanent delete
-- Rename (F2), new folder, new file
-- Drag and drop inside the app and to and from other apps
-- Undo for the last move, rename or delete
+- (done) Copy and move engine on one background thread, jobs run one after
+  another so an HDD never seeks between two copies; big files skip the OS cache
+- (done) Progress panel with real speed, time left, pause, resume and cancel
+- (done) Conflict dialog: replace, skip, keep both, apply to all
+- (done) Cut, copy, paste through the Windows clipboard, so it works with
+  Explorer and every other app in both directions; cut items show faded
+- (done) Delete to Recycle Bin, Shift+Delete for permanent delete with a confirm
+- (done) Rename in place (F2), new folder (Ctrl+Shift+N), new text document
+- (done) Drag and drop to folders, sidebar, breadcrumbs and tabs (Ctrl copies)
+- (done) Drop files from other apps to copy them in
+- (done) Undo (Ctrl+Z) for rename, new item, copy and move
+- (done) Folder watching: the view updates by itself when files change
+- Drag files out of LwkExplorer into other apps
 
 ### Milestone 3: Power user (v0.3)
 
-- Tabs (Ctrl+T, Ctrl+W, Ctrl+Tab), restored on next start
+- (done) Tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1..9, middle click opens in a tab)
+- Tabs restored on next start
+- (done) Rubber band selection, Ctrl+A, Ctrl+I invert, type to jump
+- (done) Hover glow and press feedback on every control
+- (done) Preview pane (Alt+P): images, text and code, folder contents
+- (done) Folder size on demand
+- (done) Open terminal here, open in new window, show in Windows Explorer,
+  run as administrator, open with
 - Optional dual pane mode (F3)
 - Command palette (Ctrl+P) for every action
-- Windows right click menu, loaded only when asked so it never slows the
-  normal menu
-- Open terminal here, open in VS Code
-- Folder size calculation on demand
-- Preview pane (images, text, code)
+- Windows right click menu (7-Zip, VS Code entries), loaded only when asked
+- Search inside subfolders
 - Bulk rename
+- Open .lnk shortcuts to folders inside LwkExplorer
 
 ### Milestone 4: Replace Explorer (v0.4)
 
