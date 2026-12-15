@@ -12,7 +12,7 @@ name = "LwkExplorer"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "clipboard"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
@@ -23,6 +23,8 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_System_Time",
 ] }
 
