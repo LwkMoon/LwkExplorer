@@ -139,7 +139,11 @@ fn install_fonts(ctx: &egui::Context) {
 
 /// Window icon: the LwkExplorer logo, rasterized at startup (no image files).
 pub fn app_icon() -> egui::IconData {
-    const N: usize = 64;
+    app_icon_sized(64)
+}
+
+/// The logo at any square size (the tray wants 32x32).
+pub fn app_icon_sized(size: usize) -> egui::IconData {
     const SS: usize = 4; // supersampling per axis
     let back: &[(f32, f32)] =
         &[(0.17, 0.27), (0.42, 0.27), (0.48, 0.33), (0.83, 0.33), (0.83, 0.76), (0.17, 0.76)];
@@ -153,14 +157,14 @@ pub fn app_icon() -> egui::IconData {
         (0.52, 0.55),
         (0.57, 0.45),
     ];
-    let mut rgba = vec![0u8; N * N * 4];
-    for y in 0..N {
-        for x in 0..N {
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
             let mut acc = [0f32; 4];
             for sy in 0..SS {
                 for sx in 0..SS {
-                    let px = (x as f32 + (sx as f32 + 0.5) / SS as f32) / N as f32;
-                    let py = (y as f32 + (sy as f32 + 0.5) / SS as f32) / N as f32;
+                    let px = (x as f32 + (sx as f32 + 0.5) / SS as f32) / size as f32;
+                    let py = (y as f32 + (sy as f32 + 0.5) / SS as f32) / size as f32;
                     let c: [f32; 4] = if !in_round_rect(px, py, 0.02, 0.98, 0.22) {
                         [0.0; 4]
                     } else if in_poly(px, py, bolt) {
@@ -177,17 +181,17 @@ pub fn app_icon() -> egui::IconData {
                     }
                 }
             }
-            let n = (SS * SS) as f32;
-            let a = acc[3] / n;
-            let i = (y * N + x) * 4;
+            let samples = (SS * SS) as f32;
+            let a = acc[3] / samples;
+            let i = (y * size + x) * 4;
             for k in 0..3 {
-                let v = if a > 0.0 { acc[k] / n / a } else { 0.0 };
+                let v = if a > 0.0 { acc[k] / samples / a } else { 0.0 };
                 rgba[i + k] = (v * 255.0).round() as u8;
             }
             rgba[i + 3] = (a * 255.0).round() as u8;
         }
     }
-    egui::IconData { rgba, width: N as u32, height: N as u32 }
+    egui::IconData { rgba, width: size as u32, height: size as u32 }
 }
 
 fn in_round_rect(x: f32, y: f32, lo: f32, hi: f32, r: f32) -> bool {
