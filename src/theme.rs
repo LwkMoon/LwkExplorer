@@ -134,7 +134,60 @@ fn install_fonts(ctx: &egui::Context) {
     let mut icon_list = vec!["icons".to_owned()];
     icon_list.extend(text_fonts);
     fonts.families.insert(FontFamily::Name(ICON_FAMILY.into()), icon_list);
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(fonts.clone());
+    *FONTS.lock().unwrap() = Some(fonts);
+}
+
+static FONTS: std::sync::Mutex<Option<FontDefinitions>> = std::sync::Mutex::new(None);
+
+/// Extra scripts Segoe UI can't draw. Each font is loaded only the first time
+/// a file name needs it, so nobody pays memory for scripts they don't use.
+const FALLBACKS: &[(&str, &[&str], fn(char) -> bool)] = &[
+    ("cjk", &["msyh.ttc", "YuGothM.ttc", "simsun.ttc"], |c| {
+        matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+    }),
+    ("korean", &["malgun.ttf"], |c| matches!(c as u32, 0x1100..=0x11FF | 0xAC00..=0xD7AF | 0x3130..=0x318F)),
+    ("indic", &["Nirmala.ttf", "mangal.ttf"], |c| matches!(c as u32, 0x0900..=0x0DFF)),
+    ("thai", &["leelawui.ttf", "tahoma.ttf"], |c| matches!(c as u32, 0x0E00..=0x0E7F)),
+    ("symbols", &["seguisym.ttf"], |c| matches!(c as u32, 0x2190..=0x2BFF | 0x1F000..=0x1FAFF)),
+];
+
+/// Loads fallback fonts for any script in `names` that isn't covered yet.
+pub fn ensure_fonts_for<'a>(ctx: &egui::Context, names: impl Iterator<Item = &'a str>) {
+    static LOADED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let loaded = LOADED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut needed = 0u32;
+    for name in names {
+        for c in name.chars().filter(|&c| c as u32 >= 0x0900) {
+            for (i, (_, _, test)) in FALLBACKS.iter().enumerate() {
+                if loaded & (1 << i) == 0 && test(c) {
+                    needed |= 1 << i;
+                }
+            }
+        }
+    }
+    if needed == 0 {
+        return;
+    }
+    let mut guard = FONTS.lock().unwrap();
+    let Some(fonts) = guard.as_mut() else { return };
+    let dir = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "C:\\Windows".into())
+        .join("Fonts");
+    for (i, (key, files, _)) in FALLBACKS.iter().enumerate() {
+        if needed & (1 << i) == 0 {
+            continue;
+        }
+        // Mark as tried even if the font is missing, so we don't retry forever.
+        LOADED.fetch_or(1 << i, std::sync::atomic::Ordering::Relaxed);
+        let Some(bytes) = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()) else { continue };
+        fonts.font_data.insert((*key).into(), Arc::new(FontData::from_owned(bytes)));
+        for family in [FontFamily::Proportional, FontFamily::Monospace, FontFamily::Name(ICON_FAMILY.into())] {
+            fonts.families.entry(family).or_default().push((*key).to_owned());
+        }
+    }
+    ctx.set_fonts(fonts.clone());
 }
 
 /// Window icon: the LwkExplorer logo, rasterized at startup (no image files).
