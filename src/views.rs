@@ -734,8 +734,28 @@ impl App {
                             ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), s * scale)).corner_radius(6));
                         }
                         _ => {
-                            let (r, _) = ui.allocate_exact_size(vec2(w, 120.0), Sense::hover());
-                            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(96.0, 96.0)), is_dir, &ext);
+                            // Videos and PDFs: use the Windows thumbnail.
+                            let key = (path.clone(), 256);
+                            let thumb = if self.cfg.thumbnails && !is_dir && has_thumbnail(&ext) {
+                                match self.thumbs.get(&key) {
+                                    Some(Some(tex)) => Some(tex.clone()),
+                                    Some(None) => None,
+                                    None => {
+                                        self.thumb_wanted.borrow_mut().push(key);
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some(tex) = thumb {
+                                let s = tex.resolution_vec2();
+                                let scale = (w / s.x).min(320.0 / s.y).min(1.0);
+                                ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), s * scale)).corner_radius(6));
+                            } else {
+                                let (r, _) = ui.allocate_exact_size(vec2(w, 120.0), Sense::hover());
+                                icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(96.0, 96.0)), is_dir, &ext);
+                            }
                         }
                     }
                     ui.add_space(10.0);

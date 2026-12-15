@@ -83,7 +83,13 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    let (pos, size) = initial_placement();
+    let (pos, mut size) = initial_placement();
+    // Development aid for snapshots: LWK_SIZE=1200x1000.
+    if let Some((w, h)) = std::env::var("LWK_SIZE").ok().and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().ok(), b.parse().ok()))) {
+        if let (Some(w), Some(h)) = (w, h) {
+            size = egui::vec2(w, h);
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LwkExplorer")

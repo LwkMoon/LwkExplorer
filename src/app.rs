@@ -12,6 +12,7 @@ use eframe::egui::{
 use crate::config::{Config, SortKey, ViewMode};
 use crate::fsx::{self, Drive, Entry, KnownFolder, LoadMsg, SysMsg};
 use crate::glyph;
+use crate::icons;
 use crate::ops::{self, Choice, Engine, Kind, Phase};
 use crate::preview::Preview;
 use crate::tab::{Location, Rename, Tab};
@@ -77,6 +78,8 @@ pub enum Act {
     ShellMenu(Vec<PathBuf>),
     ShellMenuBg(PathBuf),
     RecycleBin,
+    /// Expand or collapse a folder in the sidebar tree.
+    TreeToggle(PathBuf),
     /// Open the folder containing this item, with the item selected.
     OpenLocation(PathBuf),
     BulkRename,
@@ -195,6 +198,16 @@ pub struct App {
 
     pub bulk: Option<crate::bulk::BulkRename>,
     pub palette: Option<crate::palette::Palette>,
+
+    /// Sidebar folder tree: open folders, their subfolders (None while
+    /// loading) and folders the tree asked for this frame.
+    tree_open: HashSet<PathBuf>,
+    tree_children: HashMap<PathBuf, Option<Vec<PathBuf>>>,
+    tree_wanted: RefCell<Vec<PathBuf>>,
+    tree_tx: Sender<(PathBuf, Vec<PathBuf>)>,
+    tree_rx: Receiver<(PathBuf, Vec<PathBuf>)>,
+    /// Scroll the sidebar to the current folder once it is drawn.
+    tree_scroll: std::cell::Cell<bool>,
 }
 
 /// What the settings screen shows, read once when it opens.
@@ -222,6 +235,7 @@ impl App {
         }
         let (tray_tx, tray_rx) = channel();
         let (addr_list_tx, addr_list_rx) = channel();
+        let (tree_tx, tree_rx) = channel();
         let ipc_rx = launch.serve.then(|| {
             let (itx, irx) = channel();
             instance::serve(itx, ctx.clone());
@@ -290,6 +304,12 @@ impl App {
             addr_list_rx,
             bulk: None,
             palette: None,
+            tree_open: HashSet::new(),
+            tree_children: HashMap::new(),
+            tree_wanted: RefCell::new(Vec::new()),
+            tree_tx,
+            tree_rx,
+            tree_scroll: std::cell::Cell::new(false),
         };
         if let Some(name) = select {
             app.tabs[0].reselect.insert(name.clone());
@@ -391,6 +411,7 @@ impl App {
         self.preview.clear();
         self.thumbs.clear();
         self.thumb_pending.clear();
+        self.reveal_in_tree();
         let title = format!("{} - LwkExplorer", self.t().loc.short_name());
         self.ctx.send_viewport_cmd(ViewportCommand::Title(title));
     }
@@ -524,6 +545,9 @@ impl App {
         }
         while let Ok(m) = self.msg_rx.try_recv() {
             self.flash(m);
+        }
+        while let Ok((dir, subdirs)) = self.tree_rx.try_recv() {
+            self.tree_children.insert(dir, Some(subdirs));
         }
         while let Ok((p, bytes, files)) = self.size_rx.try_recv() {
             self.sizes.insert(p, SizeState::Done(bytes, files));
@@ -1521,6 +1545,11 @@ impl App {
                         t.recursor = Some(name);
                     }
                 }
+                Act::TreeToggle(p) => {
+                    if !self.tree_open.remove(&p) {
+                        self.tree_open.insert(p);
+                    }
+                }
                 Act::RecycleBin => system::open_in_windows_explorer("shell:RecycleBinFolder"),
                 Act::ShellMenuBg(dir) => crate::shell::show_menu(crate::shell::MenuRequest::Background(dir), mods.shift),
             }
@@ -2218,12 +2247,131 @@ impl App {
                     for d in self.drives.clone() {
                         let loc = Location::Folder(d.root.clone());
                         let resp = self.side_drive(ui, &d, cur == loc, acts);
-                        side_nav(&resp, loc, acts);
+                        // Expand arrow on the right of the drive row.
+                        let open = self.tree_open.contains(&d.root);
+                        let ar = Rect::from_center_size(pos2(resp.rect.right() - 14.0, resp.rect.top() + 15.0), vec2(22.0, 22.0));
+                        let aresp = ui.interact(ar, resp.id.with("expand"), Sense::click());
+                        let at = hover_t(ui, aresp.id, aresp.hovered());
+                        paint_hover(ui.painter(), ar, at, 4, aresp.is_pointer_button_down_on());
+                        let g = if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON };
+                        ui.painter().text(ar.center(), Align2::CENTER_CENTER, g, icon_font(9.0), lerp_color(TEXT_DIM, GOLD_LIGHT, at));
+                        if aresp.clicked() {
+                            acts.push(Act::TreeToggle(d.root.clone()));
+                        } else {
+                            side_nav(&resp, loc, acts);
+                        }
                         let pinned = self.cfg.pinned.contains(&d.root);
                         resp.context_menu(|ui| folder_menu(ui, &d.root, pinned, acts));
+                        if open {
+                            self.tree_rows(ui, &d.root, 1, &cur, acts);
+                        }
                     }
                 });
             });
+        self.load_tree_requests();
+    }
+
+    /// Subfolders of `dir` in the sidebar tree, recursively for open ones.
+    fn tree_rows(&self, ui: &mut Ui, dir: &Path, depth: usize, cur: &Location, acts: &mut Vec<Act>) {
+        let Some(children) = self.tree_children.get(dir) else {
+            self.tree_wanted.borrow_mut().push(dir.to_path_buf());
+            return;
+        };
+        let Some(children) = children else {
+            ui.horizontal(|ui| {
+                ui.add_space(20.0 + depth as f32 * 14.0);
+                ui.label(egui::RichText::new("Loading...").size(11.5).color(TEXT_DIM));
+            });
+            return;
+        };
+        let w = ui.available_width();
+        for child in children.iter().take(400) {
+            let indent = 8.0 + depth as f32 * 14.0;
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+            let target = self.drop_target(ui, &resp, rect, child, acts);
+            let active = cur.dir() == Some(child);
+            let t = hover_t(ui, resp.id, resp.hovered() || target);
+            let p = ui.painter();
+            if active {
+                paint_selected(p, rect, t, 5, false);
+                if self.tree_scroll.replace(false) {
+                    ui.scroll_to_rect(rect, Some(Align::Center));
+                }
+            } else {
+                paint_hover(p, rect, t, 5, resp.is_pointer_button_down_on());
+            }
+            let open = self.tree_open.contains(child);
+            let ar = Rect::from_center_size(pos2(rect.left() + indent + 6.0, rect.center().y), vec2(18.0, 20.0));
+            let aresp = ui.interact(ar, resp.id.with("expand"), Sense::click());
+            let g = if open { glyph::CHEVRON_DOWN } else { glyph::CHEVRON };
+            let ac = if aresp.hovered() { GOLD_LIGHT } else { TEXT_DIM };
+            ui.painter().text(ar.center(), Align2::CENTER_CENTER, g, icon_font(8.0), ac);
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + indent + 24.0, rect.center().y), vec2(15.0, 15.0)), true, "");
+            let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let tc = if active { GOLD_LIGHT } else { lerp_color(TEXT, GOLD_LIGHT, t) };
+            let lg = elided(ui.painter(), &name, 13.0, tc, w - indent - 42.0, 1, false);
+            ui.painter().galley(pos2(rect.left() + indent + 36.0, rect.center().y - lg.size().y / 2.0), lg, tc);
+            if aresp.clicked() {
+                acts.push(Act::TreeToggle(child.clone()));
+            } else {
+                side_nav(&resp, Location::Folder(child.clone()), acts);
+            }
+            let pinned = self.cfg.pinned.contains(child);
+            resp.on_hover_text(child.display().to_string()).context_menu(|ui| folder_menu(ui, child, pinned, acts));
+            if open {
+                self.tree_rows(ui, child, depth + 1, cur, acts);
+            }
+        }
+        if children.len() > 400 {
+            ui.horizontal(|ui| {
+                ui.add_space(20.0 + depth as f32 * 14.0);
+                ui.label(egui::RichText::new(format!("and {} more", children.len() - 400)).size(11.5).color(TEXT_DIM));
+            });
+        }
+    }
+
+    /// Lists the folders the tree asked for, on worker threads.
+    fn load_tree_requests(&mut self) {
+        let wanted = std::mem::take(&mut *self.tree_wanted.borrow_mut());
+        for dir in wanted {
+            if self.tree_children.contains_key(&dir) {
+                continue;
+            }
+            self.tree_children.insert(dir.clone(), None);
+            let tx = self.tree_tx.clone();
+            let ctx = self.ctx.clone();
+            let show_hidden = self.cfg.show_hidden;
+            std::thread::spawn(move || {
+                use std::os::windows::fs::MetadataExt;
+                let mut dirs: Vec<PathBuf> = std::fs::read_dir(&dir)
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter_map(|e| {
+                                let m = e.metadata().ok()?;
+                                let hidden = m.file_attributes() & 0x6 != 0;
+                                (m.is_dir() && (show_hidden || !hidden)).then(|| e.path())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                dirs.sort_by(|a, b| {
+                    let (x, y) = (a.to_string_lossy().to_lowercase(), b.to_string_lossy().to_lowercase());
+                    fsx::natural_cmp(&x, &y)
+                });
+                let _ = tx.send((dir, dirs));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    /// Opens the tree along the path to the current folder, like Explorer.
+    fn reveal_in_tree(&mut self) {
+        if let Some(dir) = self.t().loc.dir().cloned() {
+            for a in dir.ancestors().skip(1) {
+                self.tree_open.insert(a.to_path_buf());
+            }
+            self.tree_scroll.set(true);
+        }
     }
 
     fn side_item(&self, ui: &mut Ui, g: &str, label: &str, active: bool, drop: Option<&PathBuf>, acts: &mut Vec<Act>) -> egui::Response {

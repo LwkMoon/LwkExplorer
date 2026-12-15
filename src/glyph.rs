@@ -6,6 +6,7 @@ pub const UP: &str = "\u{E74A}";
 pub const REFRESH: &str = "\u{E72C}";
 pub const SEARCH: &str = "\u{E721}";
 pub const CHEVRON: &str = "\u{E76C}";
+pub const CHEVRON_DOWN: &str = "\u{E70D}";
 pub const PIN: &str = "\u{E718}";
 pub const UNPIN: &str = "\u{E77A}";
 pub const HOME: &str = "\u{E80F}";
