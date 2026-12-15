@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="128" alt="LwkExplorer logo"></p>
+
 # LwkExplorer
 
 A fast, lightweight file explorer for Windows, written in Rust.

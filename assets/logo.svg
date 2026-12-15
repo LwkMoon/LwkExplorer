@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F2D274"/>
+      <stop offset="1" stop-color="#C9A12E"/>
+    </linearGradient>
+    <linearGradient id="goldBack" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#B08A24"/>
+      <stop offset="1" stop-color="#8A6C18"/>
+    </linearGradient>
+    <linearGradient id="obsidian" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1C1C21"/>
+      <stop offset="1" stop-color="#0B0B0D"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="5" width="246" height="246" rx="56" fill="url(#obsidian)"/>
+  <rect x="5.5" y="5.5" width="245" height="245" rx="55.5" fill="none" stroke="#D4AF37" stroke-opacity="0.35"/>
+  <path d="M44 70 Q44 64 50 64 H104 Q108 64 111 67 L123 82 H206 Q212 82 212 88 V188 Q212 194 206 194 H50 Q44 194 44 188 Z" fill="url(#goldBack)"/>
+  <path d="M44 106 Q44 100 50 100 H206 Q212 100 212 106 V188 Q212 194 206 194 H50 Q44 194 44 188 Z" fill="url(#gold)"/>
+  <path d="M141 115 L110 156 H130 L118 187 L154 141 H133 L146 115 Z" fill="#0E0E10"/>
+</svg>
