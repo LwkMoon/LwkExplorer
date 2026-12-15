@@ -6,19 +6,31 @@ mod config;
 mod fsx;
 mod glyph;
 mod icons;
+mod instance;
 mod ops;
 mod preview;
+mod system;
 mod tab;
 mod theme;
+mod tray;
 mod views;
 mod watch;
 mod widgets;
 mod winshell;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui;
+
+/// How this process was started.
+pub struct Launch {
+    /// What to open: a folder, a file (open its folder), or "" for This PC.
+    pub target: String,
+    /// Start hidden in the tray (used by "Start with Windows").
+    pub background: bool,
+    /// This process is the main instance and serves requests from later ones.
+    pub serve: bool,
+}
 
 fn main() -> eframe::Result {
     bench::mark("main");
@@ -28,7 +40,26 @@ fn main() -> eframe::Result {
         windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0x0001 | 0x8000);
     }
 
-    let start = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_dir());
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let flag = |f: &str| args.iter().any(|a| a.eq_ignore_ascii_case(f));
+    let background = flag("--background");
+    let new_window = flag("--new-window");
+    let target = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+
+    // Control Panel, Recycle Bin and other special places go to Windows
+    // Explorer, so nothing ever ends up as a dead end.
+    if let system::Target::Explorer(s) = system::parse_target(&target) {
+        system::open_in_windows_explorer(&s);
+        return Ok(());
+    }
+
+    // Already running? Hand the request over and quit. No window, no GPU
+    // setup: this is what makes Win+E and folder opens instant.
+    let independent = new_window || bench::enabled();
+    let primary = independent || instance::claim_primary();
+    if !primary && instance::forward(&target) {
+        return Ok(());
+    }
 
     let (pos, size) = initial_placement();
     let options = eframe::NativeOptions {
@@ -38,6 +69,7 @@ fn main() -> eframe::Result {
             .with_position(pos)
             .with_inner_size(size)
             .with_min_inner_size([520.0, 320.0])
+            .with_visible(!background)
             .with_icon(Arc::new(theme::app_icon())),
         multisampling: 0,
         depth_buffer: 0,
@@ -45,10 +77,11 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
+    let launch = Launch { target, background, serve: primary && !independent };
     bench::mark("options ready");
     eframe::run_native("LwkExplorer", options, Box::new(move |cc| {
         bench::mark("window and GL ready");
-        Ok(Box::new(app::App::new(cc, start)))
+        Ok(Box::new(app::App::new(cc, launch)))
     }))
 }
 
