@@ -129,6 +129,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
         theme::apply(&cc.egui_ctx);
+        crate::bench::mark("theme and fonts");
         let (tx, rx) = channel();
         let (sys_tx, sys_rx) = channel();
         fsx::spawn_sys(sys_tx.clone(), cc.egui_ctx.clone(), true);
@@ -172,10 +173,11 @@ impl App {
             typeahead: String::new(),
             typeahead_at: Instant::now(),
             status_msg: None,
-            bench: std::env::var_os("LWK_BENCH").is_some(),
+            bench: crate::bench::enabled(),
             frames: 0,
         };
         app.load(true);
+        crate::bench::mark("app state ready");
         app
     }
 
@@ -1446,6 +1448,12 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.bench && self.frames == 1 {
+            crate::bench::mark("frame 1 painted");
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pump();
         self.handle_keys(ui);
@@ -1462,8 +1470,14 @@ impl eframe::App for App {
         self.apply(acts);
 
         self.frames += 1;
-        if self.bench && self.frames >= 2 && !self.loading {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        if self.bench {
+            if self.frames <= 2 {
+                crate::bench::mark(if self.frames == 1 { "frame 1 built" } else { "frame 2 built" });
+            }
+            if self.frames >= 2 && !self.loading {
+                crate::bench::write_report();
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
         }
     }
 }

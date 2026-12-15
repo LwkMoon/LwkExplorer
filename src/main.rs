@@ -1,6 +1,7 @@
-﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bench;
 mod config;
 mod fsx;
 mod glyph;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    bench::mark("main");
     // Never show "There is no disk in the drive" popups while probing drives.
     // SAFETY: plain Win32 call with constant flags.
     unsafe {
@@ -36,7 +38,11 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native("LwkExplorer", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start)))))
+    bench::mark("options ready");
+    eframe::run_native("LwkExplorer", options, Box::new(move |cc| {
+        bench::mark("window and GL ready");
+        Ok(Box::new(app::App::new(cc, start)))
+    }))
 }
 
 /// Centers the window on the desktop work area (the screen minus the
