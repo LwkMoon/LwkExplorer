@@ -150,20 +150,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 fn create_start_menu_shortcut(exe: &Path) {
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
     let lnk = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\LwkExplorer.lnk");
-    if lnk.exists() {
-        return;
-    }
-    let script = format!(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Description='Fast file explorer';$s.Save()",
-        lnk.display().to_string().replace('\'', "''"),
-        exe.display().to_string().replace('\'', "''"),
-    );
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+    let _ = crate::shell::create_shortcut(&lnk, exe, "Fast file explorer");
 }
 
 fn command_for(exe: &Path, arg: &str) -> String {
@@ -257,6 +244,24 @@ pub fn parse_target(arg: &str) -> Target {
         Target::FileIn(p)
     } else {
         Target::Explorer(a.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_arguments_are_understood() {
+        assert!(matches!(parse_target(""), Target::ThisPc));
+        assert!(matches!(parse_target("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), Target::ThisPc));
+        assert!(matches!(parse_target("::{645FF040-5081-101B-9F08-00AA002F954E}"), Target::Explorer(_)));
+        assert!(matches!(parse_target("shell:RecycleBinFolder"), Target::Explorer(_)));
+        let windir = std::env::var("WINDIR").unwrap();
+        assert!(matches!(parse_target(&windir), Target::Folder(_)));
+        assert!(matches!(parse_target(&format!("\"{windir}\"")), Target::Folder(_)));
+        assert!(matches!(parse_target(&format!(r"{windir}\notepad.exe")), Target::FileIn(_)));
+        assert!(matches!(parse_target("C:"), Target::Folder(_)));
     }
 }
 
