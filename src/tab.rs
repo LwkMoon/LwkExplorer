@@ -12,6 +12,8 @@ use crate::watch::Watcher;
 pub enum Location {
     ThisPc,
     Folder(PathBuf),
+    /// Results of searching a folder and its subfolders.
+    Search { root: PathBuf, query: String },
 }
 
 impl Location {
@@ -19,6 +21,7 @@ impl Location {
         match self {
             Location::ThisPc => "This PC".to_owned(),
             Location::Folder(p) => p.display().to_string(),
+            Location::Search { root, .. } => root.display().to_string(),
         }
     }
 
@@ -28,18 +31,34 @@ impl Location {
             Location::Folder(p) => {
                 p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
             }
+            Location::Search { query, .. } => format!("Search \"{query}\""),
         }
     }
 
     pub fn dir(&self) -> Option<&PathBuf> {
         match self {
             Location::Folder(p) => Some(p),
+            Location::ThisPc | Location::Search { .. } => None,
+        }
+    }
+
+    /// The folder shown in the address bar: the folder itself, or where a
+    /// search started.
+    pub fn base(&self) -> Option<&PathBuf> {
+        match self {
+            Location::Folder(p) | Location::Search { root: p, .. } => Some(p),
             Location::ThisPc => None,
         }
+    }
+
+    pub fn is_search(&self) -> bool {
+        matches!(self, Location::Search { .. })
     }
 }
 
 pub struct Rename {
+    /// Folder of the item (search results can come from anywhere).
+    pub dir: PathBuf,
     pub orig: String,
     pub text: String,
     pub focus: bool,
@@ -86,6 +105,8 @@ pub struct Tab {
     pub watcher: Option<Watcher>,
     pub reload_due: Option<Instant>,
     pub rename: Option<Rename>,
+    /// Stops a running search when the tab goes somewhere else.
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Tab {
@@ -122,17 +143,18 @@ impl Tab {
             watcher: None,
             reload_due: None,
             rename: None,
+            cancel: None,
         }
     }
 
     pub fn path_of(&self, idx: usize) -> Option<PathBuf> {
-        let dir = self.loc.dir()?;
-        self.entries.get(idx).map(|e| dir.join(&e.name))
+        let e = self.entries.get(idx)?;
+        match &e.dir {
+            Some(d) => Some(d.join(&e.name)),
+            None => self.loc.dir().map(|dir| dir.join(&e.name)),
+        }
     }
 
-    pub fn find(&self, name: &str) -> Option<usize> {
-        self.entries.iter().position(|e| e.name == name)
-    }
 
     /// Remembers what is selected so a reload can bring it back.
     pub fn remember_selection(&mut self) {

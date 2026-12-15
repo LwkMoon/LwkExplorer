@@ -6,6 +6,8 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,9 @@ pub struct Entry {
     /// Last write time as a Windows FILETIME (100 ns ticks since 1601).
     pub modified: u64,
     pub attrs: u32,
+    /// Folder the item is in, for search results that come from many folders.
+    /// None means the tab's own folder.
+    pub dir: Option<Arc<Path>>,
 }
 
 impl Entry {
@@ -89,6 +94,7 @@ pub fn spawn_list(path: PathBuf, generation: u64, tx: Sender<(u64, LoadMsg)>, ct
                 size: if is_dir { 0 } else { meta.file_size() },
                 modified: meta.last_write_time(),
                 attrs: meta.file_attributes(),
+                dir: None,
             });
             let limit = if first { 200 } else { 4000 };
             if batch.len() >= limit || last_send.elapsed() > Duration::from_millis(60) {
@@ -106,6 +112,112 @@ pub fn spawn_list(path: PathBuf, generation: u64, tx: Sender<(u64, LoadMsg)>, ct
         let _ = tx.send((generation, LoadMsg::Done(None)));
         ctx.request_repaint();
     });
+}
+
+/// Searches a folder and everything below it for names matching the query
+/// (plain text, or a pattern with * and ?). Folders closest to the root are
+/// searched first, results stream back as they are found, and cancel stops
+/// the walk as soon as the user navigates away.
+pub fn spawn_search(
+    root: PathBuf,
+    query: String,
+    generation: u64,
+    tx: Sender<(u64, LoadMsg)>,
+    ctx: egui::Context,
+    cancel: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let matcher = NameMatcher::new(&query);
+        let mut queue = std::collections::VecDeque::from([root]);
+        let mut batch = Vec::new();
+        let mut last_send = Instant::now();
+        while let Some(dir) = queue.pop_front() {
+            if cancel.load(AtomicOrdering::Relaxed) {
+                return;
+            }
+            let Ok(read) = std::fs::read_dir(&dir) else { continue };
+            let shared: Arc<Path> = Arc::from(dir.as_path());
+            for item in read.flatten() {
+                let Ok(meta) = item.metadata() else { continue };
+                let name = item.file_name().to_string_lossy().into_owned();
+                let lower = name.to_lowercase();
+                let is_dir = meta.is_dir();
+                // Don't follow junctions and links: they can loop forever.
+                if is_dir && meta.file_attributes() & 0x400 == 0 {
+                    queue.push_back(item.path());
+                }
+                if matcher.matches(&lower) {
+                    batch.push(Entry {
+                        name,
+                        lower,
+                        is_dir,
+                        size: if is_dir { 0 } else { meta.file_size() },
+                        modified: meta.last_write_time(),
+                        attrs: meta.file_attributes(),
+                        dir: Some(shared.clone()),
+                    });
+                }
+            }
+            if !batch.is_empty() && last_send.elapsed() > Duration::from_millis(150) {
+                if tx.send((generation, LoadMsg::Batch(std::mem::take(&mut batch)))).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+                last_send = Instant::now();
+            }
+        }
+        if !batch.is_empty() {
+            let _ = tx.send((generation, LoadMsg::Batch(batch)));
+        }
+        let _ = tx.send((generation, LoadMsg::Done(None)));
+        ctx.request_repaint();
+    });
+}
+
+/// Matches lowercase names against a search: "report" finds names containing
+/// it, "*.mp4" or "img_??.jpg" work like in Explorer.
+pub struct NameMatcher {
+    pattern: Vec<char>,
+    glob: bool,
+    text: String,
+}
+
+impl NameMatcher {
+    pub fn new(query: &str) -> Self {
+        let q = query.trim().to_lowercase();
+        let glob = q.contains('*') || q.contains('?');
+        Self { pattern: q.chars().collect(), glob, text: q }
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        if self.glob { glob_match(&self.pattern, &name.chars().collect::<Vec<_>>()) } else { name.contains(&self.text) }
+    }
+}
+
+fn glob_match(p: &[char], s: &[char]) -> bool {
+    // Classic two pointer wildcard match with backtracking on '*'.
+    let (mut pi, mut si) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = si;
+            pi += 1;
+        } else if let Some(st) = star {
+            pi = st + 1;
+            mark += 1;
+            si = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 /// Case-insensitive natural order: "file2" sorts before "file10".
@@ -139,6 +251,49 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
                 b = &b[1..];
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_order_puts_numbers_in_counting_order() {
+        let mut v = vec!["file10", "file2", "file1", "file02", "a", "file"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["a", "file", "file1", "file2", "file02", "file10"]);
+    }
+
+    #[test]
+    fn natural_order_handles_mixed_text() {
+        assert_eq!(natural_cmp("img 9.jpg", "img 10.jpg"), Ordering::Less);
+        assert_eq!(natural_cmp("v1.10", "v1.9"), Ordering::Greater);
+        assert_eq!(natural_cmp("same", "same"), Ordering::Equal);
+    }
+
+    #[test]
+    fn search_matches_text_and_wildcards() {
+        let m = NameMatcher::new("Report");
+        assert!(m.matches("annual report 2026.pdf"));
+        assert!(!m.matches("notes.txt"));
+        let g = NameMatcher::new("*.MP4");
+        assert!(g.matches("holiday.mp4"));
+        assert!(!g.matches("holiday.mp4.part"));
+        let q = NameMatcher::new("img_??.jpg");
+        assert!(q.matches("img_01.jpg"));
+        assert!(!q.matches("img_001.jpg"));
+        assert!(NameMatcher::new("*").matches("anything"));
+        assert!(NameMatcher::new("a*b*c").matches("axxbyyc"));
+        assert!(!NameMatcher::new("a*b*c").matches("axxbyy"));
+    }
+
+    #[test]
+    fn sizes_are_readable() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(1023), "1023 B");
+        assert_eq!(format_size(1024), "1.00 KB");
+        assert_eq!(format_size(734_003_200), "700 MB");
     }
 }
 
