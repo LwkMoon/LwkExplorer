@@ -30,6 +30,8 @@ replace Windows Explorer, and switching back is one click.
 - Preview pane for images, text and code
 - Recent folders on the This PC page, optional reopening of last session
 - Dual pane (F3): two folders side by side, copy or move between them
+- Each folder remembers its view; photo and video folders open in large icons
+- Resizable Details columns; window size and position are remembered
 - Folder tree in the sidebar
 - File names in any language (Chinese, Japanese, Korean, Hindi, Arabic...)
 
@@ -43,6 +45,9 @@ replace Windows Explorer, and switching back is one click.
 - The full Windows right-click menu ("Show more options") for 7-Zip,
   WinRAR, VS Code and every other shell extension
 - Folder view updates by itself when files change
+- Copy progress on the taskbar button, and a tray message when a long copy
+  finishes in the background
+- Compress to ZIP and extract archives (uses the tar.exe built into Windows)
 
 **Replacing Explorer**
 - Settings, "Make LwkExplorer the default": Win+E, This PC and folders

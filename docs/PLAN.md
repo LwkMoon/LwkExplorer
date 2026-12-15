@@ -150,7 +150,11 @@ Windows shell menu checks).
 - (done) Ctrl+mouse wheel changes the icon size
 - (done) Dual pane mode (F3) with copy or move to the other pane
 - (done) Details columns adapt to narrow panes
-- Resizable columns in Details view
+- (done) Resizable columns in Details view, widths remembered
+- (done) View remembered per folder; photo and video folders open in large icons
+- (done) Window size, position and maximized state remembered
+- (done, tested) Copy progress on the taskbar button; tray message when a long
+  job finishes in the background
 
 ### Milestone 4: Replace Explorer (v0.4) (done)
 
