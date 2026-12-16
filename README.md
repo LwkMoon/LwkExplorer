@@ -9,9 +9,9 @@ slow hard drives and low memory. It opens instantly, never freezes while
 loading big folders, and uses a fraction of the resources. It can fully
 replace Windows Explorer, and switching back is one click.
 
-**[Download LwkExplorer.exe](https://github.com/LwkMoon/LwkExplorer/releases/latest/download/LwkExplorer.exe)** (6 MB, no installer) &middot; [Website](https://lwkexplorer.vercel.app) &middot; [Releases](https://github.com/LwkMoon/LwkExplorer/releases)
+**[Download LwkExplorer.exe](https://github.com/LwkMoon/LwkExplorer/releases/latest/download/LwkExplorer.exe)** (6 MB, no installer) &middot; [Website](https://explorer.lwkmoon.dev) &middot; [Releases](https://github.com/LwkMoon/LwkExplorer/releases)
 
-<p align="center"><img src="https://lwkexplorer.vercel.app/img/hero.png" alt="LwkExplorer copying a 2 GB file while browsing Downloads"></p>
+<p align="center"><img src="https://explorer.lwkmoon.dev/img/hero.png" alt="LwkExplorer copying a 2 GB file while browsing Downloads"></p>
 
 > Status: early, first public release (0.1.0). See [docs/PLAN.md](docs/PLAN.md) for the roadmap.
 
