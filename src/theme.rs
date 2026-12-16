@@ -269,3 +269,25 @@ fn in_poly(x: f32, y: f32, pts: &[(f32, f32)]) -> bool {
     }
     inside
 }
+
+#[cfg(test)]
+mod icon_file {
+    /// Writes assets/LwkExplorer.ico, the icon embedded in the exe (see
+    /// build.rs). Run after changing the logo:
+    /// cargo test write_ico_file -- --ignored
+    #[test]
+    #[ignore]
+    fn write_ico_file() {
+        use image::codecs::ico::{IcoEncoder, IcoFrame};
+        let frames: Vec<IcoFrame> = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+            .iter()
+            .map(|&s| {
+                let icon = super::app_icon_sized(s);
+                IcoFrame::as_png(&icon.rgba, icon.width, icon.height, image::ExtendedColorType::Rgba8).unwrap()
+            })
+            .collect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("LwkExplorer.ico");
+        let file = std::fs::File::create(path).unwrap();
+        IcoEncoder::new(file).encode_images(&frames).unwrap();
+    }
+}

@@ -175,6 +175,8 @@ pub struct App {
     serve: bool,
     pub hidden: bool,
     quitting: bool,
+    /// The exe's own icon has been put on the window (see shell::apply_window_icon).
+    icon_set: bool,
     pub quit_confirm: bool,
     pub settings: Option<SettingsView>,
 
@@ -302,6 +304,7 @@ impl App {
             serve: launch.serve,
             hidden: launch.background,
             quitting: false,
+            icon_set: false,
             quit_confirm: false,
             settings: None,
             thumbs: HashMap::new(),
@@ -708,6 +711,9 @@ impl App {
     }
 
     fn show_window(&mut self) {
+        if self.hidden {
+            crate::log::write("window shown from the background");
+        }
         self.hidden = false;
         self.ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         self.ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -797,11 +803,14 @@ impl App {
         }
         if self.resident() {
             ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            crate::log::write("window closed, still running in the tray");
             self.hide_to_background();
         } else if self.engine.busy() {
             // Quitting now would stop a copy halfway.
             ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
             self.quit_confirm = true;
+        } else {
+            crate::log::write(if self.serve { "window closed (keep running in the background is off)" } else { "window closed" });
         }
     }
 
@@ -2796,6 +2805,7 @@ impl App {
             self.quit_confirm = false;
         } else if quit {
             self.quit_confirm = false;
+            crate::log::write("quit with copies running (Close anyway)");
             self.quit();
         }
     }
@@ -3344,7 +3354,10 @@ impl eframe::App for App {
                     }
                     self.show_window();
                 }
-                tray::Msg::Quit => self.quit(),
+                tray::Msg::Quit => {
+                    crate::log::write("quit from the tray menu");
+                    self.quit();
+                }
             }
         }
         if self.hidden {
@@ -3401,6 +3414,9 @@ impl eframe::App for App {
         }
 
         self.frames += 1;
+        if !self.icon_set && !self.hidden && self.frames > 2 {
+            self.icon_set = crate::shell::apply_window_icon();
+        }
         self.snapshot_step(ui);
         if self.bench {
             if self.frames <= 2 {

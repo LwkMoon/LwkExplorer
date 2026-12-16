@@ -8,6 +8,7 @@ mod fsx;
 mod glyph;
 mod icons;
 mod instance;
+mod log;
 mod ops;
 mod palette;
 mod preview;
@@ -45,6 +46,7 @@ fn main() -> eframe::Result {
         windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0x0001 | 0x8000);
     }
 
+    log::install_panic_hook();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let flag = |f: &str| args.iter().any(|a| a.eq_ignore_ascii_case(f));
     let background = flag("--background");
@@ -116,12 +118,18 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
+    log::write(&format!("start {} {}", env!("CARGO_PKG_VERSION"), args.join(" ")));
     let launch = Launch { target, background, serve: primary && !independent, search };
     bench::mark("options ready");
-    eframe::run_native("LwkExplorer", options, Box::new(move |cc| {
+    let result = eframe::run_native("LwkExplorer", options, Box::new(move |cc| {
         bench::mark("window and GL ready");
         Ok(Box::new(app::App::new(cc, launch)))
-    }))
+    }));
+    match &result {
+        Ok(()) => log::write("exit"),
+        Err(e) => log::write(&format!("exit with error: {e}")),
+    }
+    result
 }
 
 /// Centers the window on the desktop work area (the screen minus the

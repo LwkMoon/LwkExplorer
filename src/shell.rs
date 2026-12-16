@@ -620,3 +620,28 @@ mod tests {
         assert!(w > 0 && h > 0 && w <= 96 && h <= 96, "{w}x{h}");
     }
 }
+
+/// Puts the logo embedded in the exe (resource 1, see build.rs) on the main
+/// window at the sizes Windows asks for, so the taskbar button shows it.
+/// Returns false until the window exists.
+pub fn apply_window_icon() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
+        SendMessageW, WM_SETICON,
+    };
+    let Some(h) = main_window() else { return false };
+    // SAFETY: loads icons from our own module and hands them to our own
+    // window; Windows keeps them for the life of the process.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let s = GetSystemMetrics(metric);
+            let icon = LoadImageW(module, 1 as *const u16, IMAGE_ICON, s, s, LR_DEFAULTCOLOR);
+            if !icon.is_null() {
+                SendMessageW(h.0 as _, WM_SETICON, which as usize, icon as isize);
+            }
+        }
+    }
+    true
+}
