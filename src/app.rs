@@ -222,6 +222,7 @@ pub struct App {
     pub detail_cols: std::cell::Cell<[f32; 4]>,
     taskbar_state: crate::shell::TaskbarState,
     taskbar_at: Instant,
+    started: Instant,
 }
 
 /// What the settings screen shows, read once when it opens.
@@ -331,6 +332,7 @@ impl App {
             detail_cols: std::cell::Cell::new([300.0, 150.0, 130.0, 96.0]),
             taskbar_state: crate::shell::TaskbarState::None,
             taskbar_at: Instant::now(),
+            started: Instant::now(),
         };
         if let Some(name) = select {
             app.tabs[0].reselect.insert(name.clone());
@@ -346,6 +348,7 @@ impl App {
             Ok("settings") => app.open_settings(),
             Ok("palette") => app.palette = Some(crate::palette::Palette::new()),
             Ok("dual") => app.toggle_dual(),
+            Ok("paste") => app.paste(None),
             _ => {}
         }
         crate::bench::mark("app state ready");
@@ -832,7 +835,11 @@ impl App {
     /// even when the screen is off) and writes it as a PNG.
     fn snapshot_step(&mut self, ui: &Ui) {
         let Some((path, requested)) = self.snapshot.clone() else { return };
-        let settled = self.frames > 20 && !self.t().loading && self.thumb_pending.is_empty();
+        let delay = std::env::var("LWK_SNAPSHOT_DELAY").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let settled = self.frames > 20
+            && !self.t().loading
+            && self.thumb_pending.is_empty()
+            && self.started.elapsed() >= Duration::from_millis(delay);
         if !requested && settled {
             self.snapshot = Some((path.clone(), true));
             let ctx = ui.ctx().clone();
