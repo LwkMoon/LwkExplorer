@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.svg" width="128" alt="LwkExplorer logo"></p>
+<p align="center"><picture><source media="(max-width:600px) and (prefers-color-scheme:dark)" srcset=".github/banner/banner-phone-dark.svg"><source media="(max-width:600px)" srcset=".github/banner/banner-phone-light.svg"><source media="(prefers-color-scheme: dark)" srcset=".github/banner/banner-dark.svg"><source media="(prefers-color-scheme: light)" srcset=".github/banner/banner-light.svg"><img src=".github/banner/banner-dark.svg" width="100%" alt="LwkExplorer: A file explorer that never waits for the disk. Built for slow Windows PCs."></picture></p>
 
 # LwkExplorer
 
